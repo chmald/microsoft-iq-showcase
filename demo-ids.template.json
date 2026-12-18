@@ -1,0 +1,36 @@
+{
+  "_template": true,
+  "_note": "Optional. Copy to demo-ids.local.json (gitignored) to record the identifiers of your own live environment for the optional live segments. The offline click-through and the docs never read this file, and pipelines must not either. This pattern provisions nothing. Never commit populated identifiers, tenant or subscription IDs, API keys or secrets.",
+  "tenant": {
+    "tenantId": "<TENANT_ID>",
+    "subscriptionId": "<SUBSCRIPTION_ID>"
+  },
+  "workIq": {
+    "surface": "<microsoft-365-copilot | copilot-studio | foundry | cli>",
+    "agentName": "<AGENT_NAME>",
+    "notes": ""
+  },
+  "fabricIq": {
+    "workspaceName": "<FABRIC_WORKSPACE_NAME>",
+    "capacityName": "<FABRIC_CAPACITY_NAME>",
+    "ontologyName": "<ONTOLOGY_NAME>",
+    "dataAgentName": "<DATA_AGENT_NAME>",
+    "semanticModelName": "<SEMANTIC_MODEL_NAME>"
+  },
+  "foundryIq": {
+    "projectEndpoint": "https://<account>.services.ai.azure.com/api/projects/<project>",
+    "searchServiceName": "<SEARCH_SERVICE_NAME>",
+    "knowledgeBaseName": "<KNOWLEDGE_BASE_NAME>",
+    "agentName": "<AGENT_NAME>"
+  },
+  "webIq": {
+    "resourceName": "<WEB_IQ_RESOURCE_NAME>",
+    "appId": "<WEB_IQ_APP_ID>",
+    "scopeName": "<OPTIONAL_SCOPE_NAME>"
+  },
+  "scenario": {
+    "_note": "The only domain-specific surface. Edit the scenario file to retarget the story; do not edit shared code.",
+    "file": "samples/click-through/scenario.js",
+    "domain": "supply-chain delivery risk (example)"
+  }
+}

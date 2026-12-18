@@ -1,0 +1,57 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Microsoft IQ click-through</title>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="accent" aria-hidden="true"></div>
+  <a class="skip" href="#stage">Skip to the demo</a>
+
+  <div class="app">
+    <header class="top">
+      <div class="top__titles">
+        <h1 id="title" class="top__title"></h1>
+        <p id="subtitle" class="top__subtitle"></p>
+      </div>
+      <div class="top__right">
+        <span id="badge" class="badge" role="note"></span>
+        <div class="progress">
+          <span id="step-count" class="progress__count"></span>
+          <div id="dots" class="dots" role="group" aria-label="Steps"></div>
+        </div>
+      </div>
+    </header>
+
+    <main id="stage" class="stage" tabindex="-1" aria-label="Click-through"></main>
+
+    <footer class="foot">
+      <div class="foot__text">
+        <h2 id="step-title" class="foot__title"></h2>
+        <p id="step-caption" class="foot__caption"></p>
+      </div>
+      <div class="foot__controls">
+        <div class="foot__buttons">
+          <button type="button" id="btn-back" class="btn">Back</button>
+          <button type="button" id="btn-next" class="btn btn--primary">Next</button>
+          <button type="button" id="btn-notes" class="btn btn--quiet" aria-pressed="false" aria-controls="notes">Notes</button>
+        </div>
+        <p class="foot__keys"><kbd>&larr;</kbd> <kbd>&rarr;</kbd> navigate &middot; <kbd>1</kbd>-<kbd>0</kbd> jump &middot; <kbd>N</kbd> notes &middot; <kbd>R</kbd> restart</p>
+      </div>
+    </footer>
+  </div>
+
+  <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+
+  <noscript>
+    <p class="noscript">This click-through needs JavaScript. It runs fully offline: open this file in Microsoft Edge or Chrome with scripting enabled.</p>
+  </noscript>
+
+  <script src="scenario.js"></script>
+  <script src="engine.js"></script>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,43 @@
+# Local state (identifiers for your own live environment; never commit)
+demo-ids.local.json
+*.local.*
+.azure/
+
+# Secrets and credentials
+.env
+.env.*
+!.env.example
+*.pem
+*.key
+*.pfx
+*.p12
+*.crt
+*.cer
+*.sp-secret.json
+secrets.json
+*secret*.json
+
+# Python
+.venv/
+venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Node tooling
+node_modules/
+npm-debug.log*
+
+# Editors and OS
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
+
+# Logs and scratch output
+*.log
+*.tmp
+*.bak
+tmp/
