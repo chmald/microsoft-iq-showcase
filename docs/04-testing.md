@@ -90,13 +90,13 @@ On 2026-12-18 the one-command deployment ([13](./13-live-deployment.md)) was run
 Get-Content .upstream/smoke-test-report.json                    # the machine-readable result
 ```
 
-A check is **skipped** when its prerequisite is missing, and the row names the reason. It **fails** only when a service answers with the wrong content. All options, the settings the test reads and the expectations file are in [12](./12-configuration-reference.md#live-deployment).
+A check is **skipped** when its prerequisite is missing (a setting, a preview feature that is off, or a paused Fabric capacity), and the row names the reason. It **fails** only when a service answers with the wrong content. All options, the settings the test reads and the expectations file are in [12](./12-configuration-reference.md#live-deployment).
 
 ### What the live run found
 
-Running against a real tenant exposed defects that the offline checks could not. All are fixed in the wrapper, and each is in the [change log](../CHANGELOG.md) and in [05 - Troubleshooting](./05-troubleshooting.md#live-deployment).
+Running against a real tenant exposed defects that the offline checks could not. All are fixed in the scripts, and each is in the [change log](../CHANGELOG.md) and in [05 - Troubleshooting](./05-troubleshooting.md#live-deployment).
 
-| Finding | Effect | What the wrapper does now |
+| Finding | Effect | What the scripts do now |
 |---|---|---|
 | The sample's post-provision hook carries on after a failed step | `azd provision` exits 0 with Fabric items missing, or with the toolbox not finished | Reads the failed scripts from the hook's output, checks that every Fabric identifier exists, and retries up to four passes while a step can still make progress |
 | Foundry rejects the toolbox's default-version update with 404 "Project not found" for about half an hour after a redeploy | The toolbox script fails, although the project exists and a version is created. Retrying inside the run did not help; the next `Deploy` re-run, about 35 minutes after the project was created, succeeded. The first deployment did not hit it | Reports the step, exits 2 and does not spend a retry pass on it. Only hosted agents use the toolbox, and this pattern does not deploy them, so the demo is unaffected |
@@ -105,6 +105,9 @@ Running against a real tenant exposed defects that the offline checks could not.
 | Your package index differs from the one in the sample's lock file | `uv sync --locked` fails | Re-locks against your index with identical versions, then verifies |
 | Some Windows on ARM machines lack a wheel for a dependency | The Python environment cannot be built | Picks an x64 interpreter automatically |
 | A tenant setting is off | The ontology cannot be created and retries only waste time | Stops after one pass, finishes the rest, exits 2 and names the setting |
+| The lakehouse lists only some of its tables for a while after a Fabric capacity resumes | `FABRIC-LH-1` failed with `missing: stores` when `Test` ran right after `Resume`, although OneLake held all eleven table folders and the check passed minutes later. Seen after a three-day pause (nine of eleven tables listed) and after a 20-second pause (eight of eleven, complete about nine seconds later) | The smoke test lists the tables again every five seconds, for up to three minutes (`--table-wait`), and fails only if one is still missing after that |
+| A paused Fabric capacity made the lakehouse checks fail | With the capacity paused, `Test` reported three failures (`could not list lakehouses`, 404) although the capacity was only switched off: Fabric answers the lakehouse calls with the error code `CapacityNotActive`. The script had already said the checks would be skipped | The lakehouse checks, and the ontology checks when an ontology exists, are skipped with "the Fabric capacity is not running". Any other error still fails |
+| The table check matched names as substrings | `suppliers` counted as found when only `product_suppliers` was listed, so a missing table could pass, and the wait for a complete listing could end early | Each expected table must be listed under exactly that name, ignoring case |
 
 ## Checks for your own tenant
 
@@ -169,4 +172,4 @@ Run this after you edit a doc, a diagram or the scenario.
 
 Next: [05 - Troubleshooting](./05-troubleshooting.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

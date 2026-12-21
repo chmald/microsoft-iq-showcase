@@ -203,6 +203,8 @@ Pausing a capacity stops its compute billing, but any overage that has already a
 ./scripts/live/live-demo.ps1 -Action Teardown   # asks you to type the environment name first; -Force skips that
 ```
 
+You can run `-Action Test` straight after `-Action Resume`. For a short while after a capacity starts, Fabric lists only some of a lakehouse's tables, so the smoke test waits up to three minutes for the full list before it judges them.
+
 > [!CAUTION]
 > `Teardown` deletes the resource group and purges the soft-deleted Foundry account, so the names can be reused. It also deletes the Fabric workspace named `ContosoDIYWorkspace`, and only that one. With an existing capacity it then suspends the capacity. It does not touch a Work IQ app registration, because this script never creates one; if you enabled the sample's Work IQ switches yourself, remove that app in Microsoft Entra.
 
@@ -224,4 +226,4 @@ Pausing a capacity stops its compute billing, but any overage that has already a
 
 Next: [13b - Manual deployment](./13b-manual-deployment.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

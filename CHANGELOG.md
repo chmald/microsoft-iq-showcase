@@ -2,6 +2,14 @@
 
 All notable changes to this pattern are recorded here. The pattern uses semantic versioning, and dates use the ISO 8601 format.
 
+## [Unreleased]
+
+### Fixed
+
+- **The lakehouse table check no longer fails right after a Fabric capacity resumes.** For a while after `-Action Resume`, Fabric lists only some of a lakehouse's tables although OneLake holds every Delta table, so `FABRIC-LH-1` reported `missing: stores` on a healthy deployment (nine of eleven tables listed after a three-day pause, eight of eleven after a 20-second pause). The smoke test now lists the tables again every five seconds, for up to three minutes, and still fails if an expected table is missing after that. `--table-wait` changes the wait, and `0` lists once, as before. Checked live on 2026-12-21: after a pause and a resume the first listing was incomplete, and the check passed once it had waited seven seconds.
+- **A paused Fabric capacity is skipped, not failed.** With the capacity paused, `-Action Test` reported three lakehouse failures (`could not list lakehouses`, 404), although the script and the troubleshooting page said the Fabric checks would be skipped. Fabric answers a paused capacity with the error code `CapacityNotActive`, so the lakehouse checks, and the ontology checks when an ontology exists, are now skipped with "the Fabric capacity is not running". Any other error still fails.
+- **The lakehouse table check matches table names exactly.** It compared substrings, so `suppliers` counted as found when only `product_suppliers` was listed, and the wait for a complete listing could end early. Each expected table must now be listed under exactly that name, ignoring case.
+
 ## [1.1.0] - 2026-12-18
 
 The story now runs on Microsoft's public sample data, and one script deploys that data into your own tenant. The deployment was run for real and tested; the results are below.

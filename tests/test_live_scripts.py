@@ -290,6 +290,8 @@ def test_expectations_are_well_formed():
             assert check["queries"] and check["knowledgeBase"]
         if check["type"] == "rows":
             assert check["file"] and check["lakehouse"] and {"file", "on", "label"} <= set(check["join"])
+        if check["type"] == "tables":
+            assert check["lakehouse"] and check["expectAll"]
 
 
 def test_live_expectations_match_the_click_through_story():
@@ -378,3 +380,175 @@ def test_excerpt_centres_on_the_first_needle_found():
     text = "x " * 200 + "the Chief Operating Officer owns inventory strategy " + "y " * 200
     snippet = smoke.excerpt(text, ["missing", "Chief Operating Officer"], width=80)
     assert "Chief Operating Officer" in snippet and snippet.startswith("...") and len(snippet) < 100
+
+
+# --- the lakehouse table listing right after a Fabric capacity resumes --------------------------
+
+FULL_LISTING = ["products", "categories", "stores", "inventory", "suppliers", "product_suppliers", "reviewers", "reviews",
+                "features", "review_feature_mentions", "year_weights"]
+
+
+class Clock:
+    """A fake clock: sleeping moves time forward, so the waits in these tests take no real time."""
+
+    def __init__(self):
+        self.now = 0.0
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+
+
+class Listings:
+    """One table listing per call, the last one repeated: a lakehouse catalog that is still loading."""
+
+    def __init__(self, *answers, clock=None, takes=0):
+        self.answers, self.calls, self.clock, self.takes = answers, 0, clock, takes
+
+    def __call__(self):
+        answer = self.answers[min(self.calls, len(self.answers) - 1)]
+        self.calls += 1
+        if self.clock:
+            self.clock.sleep(self.takes)
+        return list(answer)
+
+
+class ScriptedClient:
+    """Enough of httpx.Client for run_fabric_data: a context manager with a scripted get()."""
+
+    def __init__(self, get):
+        self.get = get
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *error):
+        return False
+
+
+def script_fabric(monkeypatch, smoke, listings, lakehouses=None):
+    """Point run_fabric_data at a scripted Fabric: one lakehouse (or the given answer) and a table listing that fills in over several calls."""
+    def get(url, headers=None):
+        if url.endswith("/lakehouses"):
+            if lakehouses is not None:
+                return lakehouses
+            payload = {"value": [{"displayName": "ContosoDIYLakehouse", "id": "lakehouse-1"}]}
+        elif url.endswith("/tables"):
+            payload = {"data": [{"name": name} for name in listings()]}
+        else:
+            raise AssertionError(f"unexpected request: {url}")
+        return SimpleNamespace(raise_for_status=lambda: None, json=lambda: payload)
+
+    monkeypatch.setitem(sys.modules, "httpx", SimpleNamespace(Client=lambda **options: ScriptedClient(get)))
+    monkeypatch.setattr(smoke, "azd_token", lambda scope: "token")
+    monkeypatch.setattr(smoke, "setting", lambda name, default="": "workspace-1")
+    monkeypatch.setattr(smoke, "TABLE_POLL_SECONDS", 0)
+
+
+def fabric_error(status, code):
+    """A Fabric error answer: its JSON body carries the error code, and raise_for_status() raises as httpx does for a 4xx."""
+    def raise_for_status():
+        raise RuntimeError(f"Client error '{status}'")
+
+    return SimpleNamespace(json=lambda: {"errorCode": code, "message": "scripted"}, raise_for_status=raise_for_status)
+
+
+def test_the_table_listing_is_awaited_until_every_expected_table_appears():
+    smoke, check, clock = load_smoke(), expectations()["FABRIC-LH-1"], Clock()
+    listings = Listings(["products", "inventory"], FULL_LISTING[:5], FULL_LISTING)
+    names, waited = smoke.wait_for_tables(listings, check, wait=60, interval=5, sleep=clock.sleep, clock=clock)
+    assert names == FULL_LISTING and listings.calls == 3 and waited == 10
+    assert smoke.evaluate_tables(names, check)[0] == "PASS"
+
+
+def test_tables_that_stay_missing_still_fail_once_the_wait_is_over():
+    smoke, check, clock = load_smoke(), expectations()["FABRIC-LH-1"], Clock()
+    listings = Listings(["products", "inventory", "suppliers", "product_suppliers"])
+    names, waited = smoke.wait_for_tables(listings, check, wait=30, interval=10, sleep=clock.sleep, clock=clock)
+    status, detail = smoke.evaluate_tables(names, check)
+    assert status == "FAIL" and "stores" in detail
+    assert listings.calls == 4 and waited == 30
+
+
+def test_a_table_counts_only_under_its_own_name():
+    smoke, check = load_smoke(), expectations()["FABRIC-LH-1"]
+    assert smoke.evaluate_tables(["products", "stores", "inventory", "product_suppliers"], check) == ("FAIL", "missing: suppliers")
+    assert smoke.evaluate_tables(["Products", "STORES", "inventory", "Suppliers", "product_suppliers"], check)[0] == "PASS"
+    assert smoke.evaluate_tables([], check) == ("FAIL", "the lakehouse lists no tables")
+
+
+def test_the_wait_does_not_end_on_a_name_that_only_contains_a_missing_table():
+    smoke, check, clock = load_smoke(), expectations()["FABRIC-LH-1"], Clock()
+    listings = Listings(["products", "stores", "inventory", "product_suppliers"], FULL_LISTING)
+    names, waited = smoke.wait_for_tables(listings, check, wait=60, interval=5, sleep=clock.sleep, clock=clock)
+    assert names == FULL_LISTING and listings.calls == 2 and waited == 5
+
+
+def test_a_wait_of_zero_lists_the_tables_once():
+    smoke, check, clock = load_smoke(), expectations()["FABRIC-LH-1"], Clock()
+    listings = Listings(["products"], FULL_LISTING)
+    names, waited = smoke.wait_for_tables(listings, check, wait=0, interval=5, sleep=clock.sleep, clock=clock)
+    assert names == ["products"] and listings.calls == 1 and waited == 0
+
+
+def test_a_slow_but_complete_first_listing_is_not_counted_as_waiting():
+    smoke, check, clock = load_smoke(), expectations()["FABRIC-LH-1"], Clock()
+    listings = Listings(FULL_LISTING, clock=clock, takes=2)
+    names, waited = smoke.wait_for_tables(listings, check, wait=60, interval=5, sleep=clock.sleep, clock=clock)
+    assert names == FULL_LISTING and listings.calls == 1 and waited == 0 and clock.now == 2
+
+
+def test_the_lakehouse_check_waits_for_the_listing_instead_of_failing_on_the_first_answer(monkeypatch):
+    smoke, check = load_smoke(), expectations()["FABRIC-LH-1"]
+    listings = Listings(["products", "inventory"], FULL_LISTING)
+    script_fabric(monkeypatch, smoke, listings)
+    (outcome,) = smoke.run_fabric_data([check], table_wait=30)
+    assert outcome.status == "PASS" and listings.calls == 2 and outcome.excerpt.startswith("11 tables")
+
+    listings = Listings(["products", "inventory"], FULL_LISTING)
+    script_fabric(monkeypatch, smoke, listings)
+    (outcome,) = smoke.run_fabric_data([check], table_wait=0)
+    assert outcome.status == "FAIL" and "stores" in outcome.detail and listings.calls == 1
+
+
+def test_the_table_wait_option_reaches_the_lakehouse_check(monkeypatch, tmp_path):
+    smoke, seen = load_smoke(), []
+
+    async def no_ontology_checks(checks, timeout, skip_reason=""):
+        return []
+
+    monkeypatch.setattr(smoke, "load_settings", lambda env_file: None)
+    monkeypatch.setattr(smoke, "run_fabric_data", lambda checks, table_wait: seen.append(table_wait) or [])
+    monkeypatch.setattr(smoke, "run_fabric", no_ontology_checks)
+    assert smoke.main(["--env-file", str(tmp_path / ".env"), "--only", "fabric", "--table-wait", "7"]) == 0
+    assert seen == [7]
+
+
+# --- a paused Fabric capacity ------------------------------------------------------------------
+
+def test_a_paused_capacity_skips_the_lakehouse_checks_instead_of_failing(monkeypatch):
+    smoke = load_smoke()
+    checks = [expectations()[check_id] for check_id in ("FABRIC-LH-1", "FABRIC-LH-2", "FABRIC-LH-3")]
+    listings = Listings(FULL_LISTING)
+    script_fabric(monkeypatch, smoke, listings, lakehouses=fabric_error(404, "CapacityNotActive"))
+    outcomes = smoke.run_fabric_data(checks)
+    assert [o.status for o in outcomes] == ["SKIP"] * 3
+    assert {o.detail for o in outcomes} == {smoke.CAPACITY_NOT_RUNNING} and listings.calls == 0
+
+    script_fabric(monkeypatch, smoke, listings, lakehouses=fabric_error(404, "WorkspaceNotFound"))
+    outcomes = smoke.run_fabric_data(checks)
+    assert [o.status for o in outcomes] == ["FAIL"] * 3 and "could not list lakehouses" in outcomes[0].detail
+
+
+def test_the_ontology_checks_are_skipped_too_when_the_capacity_is_paused(monkeypatch, tmp_path):
+    smoke, report = load_smoke(), tmp_path / "report.json"
+    paused = [smoke.Outcome("FABRIC-LH-1", "Fabric IQ data", "Lakehouse tables", "SKIP", smoke.CAPACITY_NOT_RUNNING)]
+    monkeypatch.setattr(smoke, "load_settings", lambda env_file: None)
+    monkeypatch.setattr(smoke, "setting", lambda name, default="": "https://fabric.example/mcp" if name == "FABRIC_ONTOLOGY_MCP_URL" else default)
+    monkeypatch.setattr(smoke, "run_fabric_data", lambda checks, table_wait: paused)
+    assert smoke.main(["--env-file", str(tmp_path / ".env"), "--only", "fabric", "--json-out", str(report)]) == 0
+    rows = {row["id"]: row for row in json.loads(report.read_text(encoding="utf-8"))}
+    assert {rows[name]["status"] for name in ("FABRIC-1", "FABRIC-2", "FABRIC-3", "FABRIC-4")} == {"SKIP"}
+    assert rows["FABRIC-2"]["detail"] == smoke.CAPACITY_NOT_RUNNING and "FABRIC-0" not in rows

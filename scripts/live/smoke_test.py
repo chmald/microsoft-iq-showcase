@@ -12,6 +12,9 @@ What it checks, against the questions and facts in ``expectations.json``:
   Fabric IQ ontology the ontology MCP endpoint returns the same facts. Needs the ontology preview feature.
 Work IQ and Web IQ are readiness rows only: they need a Microsoft 365 Copilot license, tenant
 consent and seeded mail (Work IQ) or a preview key (Web IQ), so they are never exercised here.
+
+A check whose prerequisite is missing (a setting, a preview feature the tenant has not enabled, a paused
+Fabric capacity) is skipped and says why; it fails only when a service answers with the wrong content.
 """
 from __future__ import annotations
 
@@ -33,6 +36,10 @@ STORAGE_SCOPE = "https://storage.azure.com/.default"
 FABRIC_API = "https://api.fabric.microsoft.com/v1"
 ONELAKE = "https://onelake.dfs.fabric.microsoft.com"
 KB_API_VERSION = "2026-05-01-preview"
+TABLE_WAIT_SECONDS = 180
+TABLE_POLL_SECONDS = 5
+CAPACITY_NOT_RUNNING = ("the Fabric capacity is not running; resume it (live-demo.ps1 -Action Resume, or the Azure portal) "
+                        "and run the test again")
 HERE = Path(__file__).resolve().parent
 
 _settings: dict[str, str] = {}
@@ -131,6 +138,17 @@ def evaluate_rows(found: dict[str, str], check: dict) -> tuple[str, str]:
     return "PASS", summary + (f"; no row for {', '.join(absent)}" if absent else "")
 
 
+def evaluate_tables(names: list[str], check: dict) -> tuple[str, str]:
+    """Judge a lakehouse's table listing: every expected table must be listed under exactly that name, whatever its case."""
+    if not names:
+        return "FAIL", "the lakehouse lists no tables"
+    listed = {name.lower() for name in names}
+    missing = [table for table in check["expectAll"] if table.lower() not in listed]
+    if missing:
+        return "FAIL", "missing: " + ", ".join(missing)
+    return "PASS", "found " + ", ".join(check["expectAll"])
+
+
 def result_text(result) -> str:
     return "\n".join(block.text for block in result.content if getattr(block, "type", "") == "text")
 
@@ -220,8 +238,10 @@ async def run_foundry(checks: list[dict], timeout: int, api_version: str) -> lis
     return outcomes
 
 
-async def run_fabric(checks: list[dict], timeout: int) -> list[Outcome]:
+async def run_fabric(checks: list[dict], timeout: int, skip_reason: str = "") -> list[Outcome]:
     url = setting("FABRIC_ONTOLOGY_MCP_URL")
+    if url and skip_reason:
+        return [Outcome(check["id"], "Fabric IQ", check["name"], "SKIP", skip_reason) for check in checks]
     outcomes = []
     available: list[str] | Exception | None = None
     if url:
@@ -284,7 +304,35 @@ def azd_token(scope: str) -> str:
     return AzureDeveloperCliCredential(tenant_id=setting("AZURE_TENANT_ID")).get_token(scope).token
 
 
-def run_fabric_data(checks: list[dict]) -> list[Outcome]:
+def wait_for_tables(list_names, check: dict, wait: float, interval: float, sleep=time.sleep, clock=time.monotonic) -> tuple[list[str], float]:
+    """List a lakehouse's tables, and keep listing until every expected one appears, for at most ``wait`` seconds.
+
+    For a while after a Fabric capacity resumes, the table listing is incomplete although every Delta table is
+    already in OneLake, so a single listing can fail a healthy lakehouse. A table that is still missing when the
+    wait is over fails the check as before. Returns the last listing and the seconds spent waiting after the first
+    incomplete one (0 when the first listing was already complete).
+    """
+    names = list_names()
+    if wait <= 0 or evaluate_tables(names, check)[0] == "PASS":
+        return names, 0.0
+    started, waited = clock(), 0.0
+    while True:
+        sleep(min(interval, wait - waited))
+        names = list_names()
+        waited = clock() - started
+        if waited >= wait or evaluate_tables(names, check)[0] == "PASS":
+            return names, waited
+
+
+def capacity_not_active(response) -> bool:
+    """True when Fabric says the workspace's capacity is paused: it answers 404 with the error code CapacityNotActive."""
+    try:
+        return response.json().get("errorCode") == "CapacityNotActive"
+    except Exception:  # noqa: BLE001 - a body that is not a JSON object is some other error
+        return False
+
+
+def run_fabric_data(checks: list[dict], table_wait: float = TABLE_WAIT_SECONDS) -> list[Outcome]:
     """Check the lakehouse tables and the numbers the story quotes, through the Fabric and OneLake REST APIs."""
     import httpx
 
@@ -300,6 +348,10 @@ def run_fabric_data(checks: list[dict]) -> list[Outcome]:
     with httpx.Client(timeout=60) as client:
         try:
             listing = client.get(f"{FABRIC_API}/workspaces/{workspace}/lakehouses", headers=fabric)
+            if capacity_not_active(listing):
+                for outcome in outcomes:
+                    outcome.status, outcome.detail = "SKIP", CAPACITY_NOT_RUNNING
+                return outcomes
             listing.raise_for_status()
             lakehouses = {item["displayName"]: item["id"] for item in listing.json().get("value", [])}
         except Exception as error:  # noqa: BLE001
@@ -312,6 +364,11 @@ def run_fabric_data(checks: list[dict]) -> list[Outcome]:
             response.raise_for_status()
             return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
 
+        def table_names(lakehouse_id: str) -> list[str]:
+            response = client.get(f"{FABRIC_API}/workspaces/{workspace}/lakehouses/{lakehouse_id}/tables", headers=fabric)
+            response.raise_for_status()
+            return [table["name"] for table in response.json().get("data", [])]
+
         for check, outcome in zip(checks, outcomes):
             started = time.monotonic()
             lakehouse_id = lakehouses.get(check["lakehouse"])
@@ -320,10 +377,11 @@ def run_fabric_data(checks: list[dict]) -> list[Outcome]:
                 continue
             try:
                 if check["type"] == "tables":
-                    tables = client.get(f"{FABRIC_API}/workspaces/{workspace}/lakehouses/{lakehouse_id}/tables", headers=fabric)
-                    tables.raise_for_status()
-                    names = [table["name"] for table in tables.json().get("data", [])]
-                    outcome.status, outcome.detail = evaluate("\n".join(names), check)
+                    names, waited = wait_for_tables(lambda: table_names(lakehouse_id), check, table_wait, TABLE_POLL_SECONDS)
+                    outcome.status, outcome.detail = evaluate_tables(names, check)
+                    if waited > 0:
+                        outcome.detail += (f" (the table listing was incomplete at first and completed after {waited:.0f}s)" if outcome.status == "PASS"
+                                           else f" (the table listing was still incomplete after {waited:.0f}s)")
                     outcome.excerpt = f"{len(names)} tables: " + ", ".join(names)
                 else:
                     main = csv_rows(lakehouse_id, check["file"])
@@ -363,6 +421,9 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--expectations", default=str(HERE / "expectations.json"), help="Questions and expected facts.")
     parser.add_argument("--only", choices=["all", "foundry", "fabric"], default="all", help="Limit the run to one area.")
     parser.add_argument("--timeout", type=int, default=120, help="Seconds to wait for each answer (Fabric answers take 30 to 60).")
+    parser.add_argument("--table-wait", type=float, default=TABLE_WAIT_SECONDS,
+                        help="Seconds to keep listing the lakehouse tables until every expected one appears. For a while after a Fabric "
+                             "capacity resumes, Fabric lists only some of them. 0 lists once.")
     parser.add_argument("--kb-api-version", default=KB_API_VERSION,
                         help="Search REST api-version for the knowledge base MCP endpoint. The default is the one the pinned sample's notebooks use; "
                              "Microsoft Learn's current guidance names newer versions, so pass one if this one has been retired.")
@@ -376,8 +437,10 @@ def main(argv: list[str] | None = None) -> int:
     if args.only in ("all", "foundry"):
         outcomes += asyncio.run(run_foundry(expectations["foundryIq"], args.timeout, args.kb_api_version))
     if args.only in ("all", "fabric"):
-        outcomes += run_fabric_data(expectations.get("fabricData", []))
-        outcomes += asyncio.run(run_fabric(expectations["fabricIq"], args.timeout))
+        data = run_fabric_data(expectations.get("fabricData", []), args.table_wait)
+        paused = any(o.detail == CAPACITY_NOT_RUNNING for o in data)
+        outcomes += data
+        outcomes += asyncio.run(run_fabric(expectations["fabricIq"], args.timeout, CAPACITY_NOT_RUNNING if paused else ""))
     if args.only == "all":
         outcomes += readiness_rows()
 

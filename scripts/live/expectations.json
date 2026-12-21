@@ -1,5 +1,5 @@
 {
-  "_note": "The facts the live smoke test expects from Microsoft's public sample data (the pinned iqdeepdive and iq-series revisions). This is the only domain-specific surface of the live tests: if you point the deployment at different data, edit this file, not smoke_test.py. Matching is case-insensitive and ignores repeated whitespace.",
+  "_note": "The facts the live smoke test expects from Microsoft's public sample data (the pinned iqdeepdive and iq-series revisions). This is the only domain-specific surface of the live tests: if you point the deployment at different data, edit this file, not smoke_test.py. Matching is case-insensitive and ignores repeated whitespace; a tables check needs each table to be listed under exactly that name.",
   "foundryIq": [
     {
       "id": "FOUNDRY-1",

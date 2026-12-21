@@ -182,6 +182,7 @@ The script sets these for the tools it starts, and removes the seeder values whe
 | `--expectations` | `expectations.json` next to the script | The questions and the facts to expect |
 | `--only` | `all` | Limit the run to `foundry` or `fabric` |
 | `--timeout` | `120` | Seconds to wait for each answer. Fabric answers take 30 to 60 |
+| `--table-wait` | `180` | Seconds to keep listing the lakehouse tables until every expected one appears. For a while after a Fabric capacity resumes, Fabric lists only some of them. `0` lists once |
 | `--kb-api-version` | `2026-05-01-preview` ![Preview](./assets/badges/preview.svg) | The Search REST api-version for the knowledge base MCP endpoint. The default is the version the pinned sample's notebooks use. Microsoft Learn's current guidance names newer versions, so pass one if this one has been retired |
 | `--json-out` | none | Write the results to this JSON file |
 
@@ -194,6 +195,8 @@ The smoke test reads these settings from that `.env` file, then from the process
 | `FABRIC_ONTOLOGY_MCP_URL` | The ontology's MCP endpoint. Without it the ontology checks are skipped |
 | `FABRIC_WORKSPACE_ID` | The Fabric workspace the sample created. Without it the lakehouse data checks are skipped |
 | `WEB_IQ_KEY` | Your Web IQ preview key ![Preview](./assets/badges/preview.svg). Only its presence is reported, and the key is never printed. It is a secret: keep it in the sample's gitignored `.env` |
+
+A check is skipped, and its row says why, when a setting it needs is missing or the Fabric capacity is paused.
 
 ### Data files
 
@@ -229,7 +232,7 @@ Every check in `expectations.json` has these fields.
 | `value` | The column to compare, for `rows`. Inside `join` it overrides that column with one from the second file |
 | `expectRows` | For `rows`: each label must have exactly this value |
 | `expectAbsent` | For `rows`: these labels must have no row at all |
-| `expectAll` | Every one of these strings must appear in the answer |
+| `expectAll` | Every one of these strings must appear in the answer. For `tables`, each one must be listed as a table name, exactly and ignoring case |
 | `expectAny` | At least one of these strings must appear |
 | `expectRegex` | At least one of these patterns must match |
 
@@ -317,4 +320,4 @@ Copy `demo-ids.template.json` to `demo-ids.local.json` and fill in `tenant`; eve
 
 Next: [README](../README.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*
