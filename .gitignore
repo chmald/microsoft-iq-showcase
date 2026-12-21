@@ -3,6 +3,10 @@ demo-ids.local.json
 *.local.*
 .azure/
 
+# Microsoft's public sample repositories fetched at pinned commits by scripts/live/live-demo.ps1,
+# including the .env files and azd environments the samples generate
+.upstream/
+
 # Secrets and credentials
 .env
 .env.*

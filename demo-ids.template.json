@@ -1,9 +1,21 @@
 {
   "_template": true,
-  "_note": "Optional. Copy to demo-ids.local.json (gitignored) to record the identifiers of your own live environment for the optional live segments. The offline click-through and the docs never read this file, and pipelines must not either. This pattern provisions nothing. Never commit populated identifiers, tenant or subscription IDs, API keys or secrets.",
+  "_note": "Optional. Copy to demo-ids.local.json (gitignored) to record the identifiers of your own live environment. The offline click-through and the docs never read this file. The live deployment script (scripts/live/live-demo.ps1) reads the tenant and deployment groups and writes back the foundryIq and fabricIq values it learns. Never commit populated identifiers, tenant or subscription IDs, API keys or secrets.",
   "tenant": {
     "tenantId": "<TENANT_ID>",
     "subscriptionId": "<SUBSCRIPTION_ID>"
+  },
+  "deployment": {
+    "_note": "Inputs for scripts/live/live-demo.ps1. Everything is optional except tenant.tenantId and tenant.subscriptionId; a blank value means the default.",
+    "environmentName": "iq-showcase",
+    "location": "swedencentral",
+    "resourceGroup": "",
+    "searchSku": "basic",
+    "fabric": "create",
+    "fabricCapacityName": "",
+    "fabricCapacityResourceGroup": "",
+    "seedIqSeries": true,
+    "python": ""
   },
   "workIq": {
     "surface": "<microsoft-365-copilot | copilot-studio | foundry | cli>",
@@ -15,12 +27,16 @@
     "capacityName": "<FABRIC_CAPACITY_NAME>",
     "ontologyName": "<ONTOLOGY_NAME>",
     "dataAgentName": "<DATA_AGENT_NAME>",
-    "semanticModelName": "<SEMANTIC_MODEL_NAME>"
+    "semanticModelName": "<SEMANTIC_MODEL_NAME>",
+    "workspaceId": "<FABRIC_WORKSPACE_ID>",
+    "ontologyId": "<ONTOLOGY_ID>",
+    "ontologyMcpUrl": "<ONTOLOGY_MCP_URL>"
   },
   "foundryIq": {
     "projectEndpoint": "https://<account>.services.ai.azure.com/api/projects/<project>",
     "searchServiceName": "<SEARCH_SERVICE_NAME>",
     "knowledgeBaseName": "<KNOWLEDGE_BASE_NAME>",
+    "iqSeriesKnowledgeBaseName": "<IQ_SERIES_KNOWLEDGE_BASE_NAME>",
     "agentName": "<AGENT_NAME>"
   },
   "webIq": {
@@ -31,6 +47,6 @@
   "scenario": {
     "_note": "The only domain-specific surface. Edit the scenario file to retarget the story; do not edit shared code.",
     "file": "samples/click-through/scenario.js",
-    "domain": "supply-chain delivery risk (example)"
+    "domain": "regional home-improvement retail: a stock shortage (Microsoft sample data)"
   }
 }

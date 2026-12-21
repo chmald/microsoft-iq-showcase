@@ -12,11 +12,13 @@
 </p>
 
 <p align="center">
-  <img src="./docs/assets/badges/version.svg" alt="pattern: v1.0.0">
+  <img src="./docs/assets/badges/version.svg" alt="pattern: v1.1.0">
   <img src="./docs/assets/badges/docs-first.svg" alt="pattern: docs and click-through">
   <img src="./docs/assets/badges/offline.svg" alt="click-through: offline">
-  <img src="./docs/assets/badges/synthetic.svg" alt="data: synthetic">
-  <img src="./docs/assets/badges/static-only.svg" alt="validation: static only">
+  <img src="./docs/assets/badges/one-command.svg" alt="deploy: one command">
+  <img src="./docs/assets/badges/sample-data.svg" alt="data: Microsoft sample data">
+  <img src="./docs/assets/badges/live-tested-iqs.svg" alt="live-tested: Foundry IQ and Fabric data">
+  <img src="./docs/assets/badges/not-live-tested-iqs.svg" alt="not live-tested: Work IQ and Web IQ">
   <img src="./docs/assets/badges/work-iq.svg" alt="Microsoft IQ: Work IQ">
   <img src="./docs/assets/badges/fabric-iq.svg" alt="Microsoft IQ: Fabric IQ">
   <img src="./docs/assets/badges/foundry-iq.svg" alt="Microsoft IQ: Foundry IQ">
@@ -24,9 +26,9 @@
 </p>
 
 > [!WARNING]
-> **For testing and demonstration purposes only.** This is an independent explainer built from public Microsoft documentation and announcements, provided "as is" under the [MIT License](LICENSE). It is not official Microsoft guidance or a Microsoft product. Product names, statuses and prerequisites change quickly: every claim links to its source with a date, so check the linked page before you present. All example data is synthetic.
+> **For testing and demonstration purposes only.** This is an independent explainer built from public Microsoft documentation and announcements, provided "as is" under the [MIT License](LICENSE). It is not official Microsoft guidance or a Microsoft product. Product names, statuses and prerequisites change quickly: every claim links to its source with a date, so check the linked page before you present. The data is fictional: the click-through is illustrative and built from Microsoft's public sample data, and the optional live deployment deploys that same sample data into **your own** tenant, where it creates billable resources.
 
-**See what Microsoft IQ is and how its four capabilities work together.** This pattern explains Microsoft IQ with diagrams first and prose second, and ships an offline, ten-step click-through that answers one business question with all four IQs. It is written for architects, technical leaders and anyone who has to explain how Work IQ, Fabric IQ, Foundry IQ and Web IQ fit together. No tenant, licence or network is needed to present it.
+**See what Microsoft IQ is and how its four capabilities work together.** This pattern explains Microsoft IQ with diagrams first and prose second. It ships an offline, ten-step click-through that answers one business question with all four IQs, and one script that deploys the same story on Microsoft's public sample data in your own tenant. It is written for architects, technical leaders and anyone who has to explain how Work IQ, Fabric IQ, Foundry IQ and Web IQ fit together. The click-through needs no tenant, licence or network.
 
 ## Microsoft IQ in 60 seconds
 
@@ -88,7 +90,7 @@ Status is quoted per access path on 2026-12-18; see [10 - Working together](./do
 |---|---|---|---|
 | **1** | <img src="./docs/assets/icons/file.svg" width="28" alt=""/> | Open [`samples/click-through/index.html`](./samples/click-through/index.html) in Edge or Chrome. | ☐ The page shows "Step 1 of 10" |
 | **2** | <img src="./docs/assets/icons/gear.svg" width="28" alt=""/> | Step with the arrow keys; press `N` for presenter notes. | ☐ Each step highlights one IQ |
-| **3** | <img src="./docs/assets/icons/users.svg" width="28" alt=""/> | Present with the [script](./docs/11-demo-walkthrough.md): 10 minutes or 30. | ☐ You said "synthetic" at least once |
+| **3** | <img src="./docs/assets/icons/users.svg" width="28" alt=""/> | Present with the [script](./docs/11-demo-walkthrough.md): 10 minutes or 30. | ☐ You said "illustrative" at least once |
 
 | The agent plans | Fabric IQ builds on live data | A grounded answer a person approves |
 |---|---|---|
@@ -103,7 +105,7 @@ All narrative documents live under `docs/`; this README is the only one at the r
 | <img src="./docs/assets/icons/copilot.svg" width="24" alt=""/> | [01 - Architecture](./docs/01-architecture.md) | What Microsoft IQ is, the reference architecture, trust boundaries, locked decisions | 10 min |
 | <img src="./docs/assets/icons/subscription.svg" width="24" alt=""/> | [02 - Prerequisites](./docs/02-prerequisites.md) | What each IQ needs to run live, costs and regional limits | 8 min |
 | <img src="./docs/assets/icons/file.svg" width="24" alt=""/> | [03 - Run the demo](./docs/03-run-the-demo.md) | Offline or live, step by step | 5 min |
-| <img src="./docs/assets/icons/gear.svg" width="24" alt=""/> | [04 - Testing](./docs/04-testing.md) | What is checked and what only you can check | 5 min |
+| <img src="./docs/assets/icons/gear.svg" width="24" alt=""/> | [04 - Testing](./docs/04-testing.md) | Automated checks, the live results, and the checks that are yours | 6 min |
 | <img src="./docs/assets/icons/alerts.svg" width="24" alt=""/> | [05 - Troubleshooting](./docs/05-troubleshooting.md) | Which part is silent, and why | 6 min |
 | <img src="./docs/assets/icons/m365-people.svg" width="24" alt=""/> | [06 - Work IQ](./docs/06-work-iq.md) | Surfaces, identity, billing, Work IQ versus Graph | 8 min |
 | <img src="./docs/assets/icons/fabric.svg" width="24" alt=""/> | [07 - Fabric IQ](./docs/07-fabric-iq.md) | Layers, ontology, agents, prerequisites | 8 min |
@@ -112,21 +114,70 @@ All narrative documents live under `docs/`; this README is the only one at the r
 | <img src="./docs/assets/icons/toolbox.svg" width="24" alt=""/> | [10 - Working together](./docs/10-working-together.md) | The story, two composition patterns, the integration matrix | 12 min |
 | <img src="./docs/assets/icons/users.svg" width="24" alt=""/> | [11 - Demo walkthrough](./docs/11-demo-walkthrough.md) | A presenter script and the questions you will get | 8 min |
 | <img src="./docs/assets/icons/code.svg" width="24" alt=""/> | [12 - Configuration reference](./docs/12-configuration-reference.md) | Every value you can change | 5 min |
-| <img src="./docs/assets/icons/storage.svg" width="24" alt=""/> | [13 - Live demo data](./docs/13-live-demo-data.md) | Microsoft's sample data and deployment steps for a live demo | 10 min |
+| <img src="./docs/assets/icons/dev-console.svg" width="24" alt=""/> | [13 - Live deployment](./docs/13-live-deployment.md) | Deploy Microsoft's sample data with one command, and what it returns | 12 min |
+| <img src="./docs/assets/icons/gear.svg" width="24" alt=""/> | [13b - Manual deployment](./docs/13b-manual-deployment.md) | The same environment with plain commands and the portal | 10 min |
 
-Suggested order for a first read: 01, 10, 11, then the IQ you care about most. Planning a live demo? Add 13.
+Suggested order for a first read: 01, 10, 11, then the IQ you care about most. Planning a live demo? Add 02, 13 and the Azure quick start below.
 
 ## Two ways to present
 
-| Criteria | Offline click-through | Live walkthrough |
+| Criteria | Offline click-through | Live on Microsoft's sample data |
 |---|---|---|
-| Needs | A browser | Licences, capacity, roles and sign-in per IQ |
-| Risk | None | Feature maturity, quotas, billing, empty results |
-| Proves | The concept | That your tenant behaves as described |
-| **Recommendation** | **Start here** | **Add one IQ at a time, after the concept lands** |
+| Needs | A browser | An Azure subscription where you are Owner, PowerShell 7, git, uv and azd, and for Fabric IQ a Fabric capacity |
+| Risk | None | Previews, quota, tenant settings, billing |
+| Proves | The concept | That the story's numbers come back from real services in your tenant |
+| **Recommendation** | **Start here** | **One command after the concept lands; stop the billing when you finish** |
+
+## Azure quick start
+
+One script deploys Microsoft's two public IQ sample repositories, pinned to commits, into your own tenant: one Foundry project with `gpt-5.4` and `text-embedding-3-large`, one Azure AI Search service with two knowledge bases, and one Fabric workspace for a fictional retailer. It checks your tenant first, so a wrong sign-in stops it before anything is created. It is read-only until `Deploy`.
+
+**Prerequisites:** PowerShell 7, git, [uv](https://docs.astral.sh/uv/) and the [Azure Developer CLI](https://learn.microsoft.com/en-us/azure/developer/azure-developer-cli/install-azd) with the `azure.ai.agents` and `azure.ai.connections` extensions; an Azure subscription where you are Owner; quota for the two models; for Fabric IQ, a Fabric capacity or permission to create one. Details: [02](./docs/02-prerequisites.md#what-the-one-command-deployment-needs).
+
+```powershell
+# 1. Sign in with azd to YOUR demo tenant. Use the explicit tenant ID; never a bare login.
+azd auth login --tenant-id <TENANT_ID>
+
+# 2. Record the target. demo-ids.local.json is gitignored; set tenant.tenantId and tenant.subscriptionId.
+Copy-Item demo-ids.template.json demo-ids.local.json
+git check-ignore -v demo-ids.local.json
+
+# 3. Read the plan (no network calls), then run the read-only preflight (no FAIL rows allowed).
+./scripts/live/live-demo.ps1 -Action Plan
+./scripts/live/live-demo.ps1 -Action Check
+
+# 4. Deploy (about 30 minutes the first time; see docs/13) and test.
+./scripts/live/live-demo.ps1 -Action Deploy
+./scripts/live/live-demo.ps1 -Action Test
+
+# 5. Stop the billing when you finish.
+./scripts/live/live-demo.ps1 -Action Pause      # suspend the Fabric capacity
+./scripts/live/live-demo.ps1 -Action Teardown   # or delete everything
+```
+
+| What you want | Set in `demo-ids.local.json` or pass |
+|---|---|
+| A different region or names | `deployment.location`, `deployment.environmentName` |
+| A cheaper or bigger Search tier | `deployment.searchSku` (default `basic`) |
+| Reuse a Fabric capacity you already have | `deployment.fabric` = `existing`, plus `fabricCapacityName` and `fabricCapacityResourceGroup` |
+| No Fabric at all | `-SkipFabric` |
 
 > [!NOTE]
-> This pattern provisions no Azure or Microsoft 365 resources, so it ships no `azd` template, no infrastructure-as-code and no manual deployment page. For live segments, [13](./docs/13-live-demo-data.md) maps Microsoft's own sample data and deployment steps to each IQ, and [03](./docs/03-run-the-demo.md) links each product's quickstarts.
+> The deployment above covers Foundry IQ and the Fabric lakehouse data. The Fabric ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2, names the setting and skips the ontology checks. **Work IQ** needs three emails that you send by hand, a Microsoft 365 Copilot licence and tenant consent, and **Web IQ** needs a key from its preview. Neither is automated; [13](./docs/13-live-deployment.md) explains how to add them. If you cannot run PowerShell or azd, [13b](./docs/13b-manual-deployment.md) shows the same steps with plain commands and the portal. This pattern ships no infrastructure of its own: it runs Microsoft's templates at the pinned commits in [`scripts/live/upstream.lock.json`](./scripts/live/upstream.lock.json).
+
+## Live validation
+
+The deployment above was run for real on 2026-12-18 in a demo tenant (`swedencentral`, Azure AI Search Basic, an existing Fabric F2 capacity), and the smoke test was run against it. Six checks passed and none failed. Four were blocked by a Fabric tenant setting, and two need things only your own tenant has. [04 - Testing](./docs/04-testing.md#live-validation) lists every row and what was fixed along the way.
+
+<a href="./docs/assets/evidence/live-validation.png"><img src="./docs/assets/evidence/live-validation.png" width="900" alt="Live validation result: 6 passed, 0 failed, 4 blocked by a tenant setting, 2 not run"></a>
+
+| IQ | Result on Microsoft's sample data |
+|---|---|
+| <img src="./docs/assets/icons/foundry-iq.svg" width="20" alt=""/> Foundry IQ | ✅ Passed: the HR knowledge base answers a role question from the role library, and the NASA knowledge base answers with cited sources |
+| <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, lakehouse data | ✅ Passed: the hammer is at 30 available in Seattle and 106 in Tacoma, three stores do not stock it, and the suppliers' lead times are 12 and 3 days |
+| <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, ontology ![Preview](./docs/assets/badges/preview.svg) | ⚠️ Blocked: the tenant setting for ontology items was off, so Fabric refused to create it |
+| <img src="./docs/assets/icons/m365-people.svg" width="20" alt=""/> Work IQ | ⏳ Not run: needs a Copilot licence, tenant consent and three seeded emails |
+| <img src="./docs/assets/icons/web-globe.svg" width="20" alt=""/> Web IQ | ⏳ Not run: needs a key from the preview ![Preview](./docs/assets/badges/preview.svg) |
 
 ## Customize the story
 
@@ -139,16 +190,18 @@ The click-through renders from one file, `samples/click-through/scenario.js`. Ch
 
 | Path | Purpose |
 |---|---|
-| `docs/` | All narrative docs (01 to 13), diagrams in `docs/assets/`, official icons in `docs/assets/icons/`, local status badges in `docs/assets/badges/` |
+| `docs/` | All narrative docs (01 to 13b), diagrams in `docs/assets/`, official icons in `docs/assets/icons/`, local status badges in `docs/assets/badges/`, live-run evidence in `docs/assets/evidence/` |
 | `samples/click-through/` | The offline click-through: `index.html`, `scenario.js`, `engine.js`, `app.js`, `styles.css` |
 | `scripts/` | Diagram export, doc lint and badge generation |
-| `tests/` | Click-through, configuration and doc-visual checks |
-| `demo-ids.template.json` | Optional template for your own live identifiers |
+| `scripts/live/` | The live deployment: `live-demo.ps1`, `smoke_test.py`, `upstream.lock.json` (pinned commits) and `expectations.json` (the facts the live test expects) |
+| `tests/` | Click-through, configuration, live-script, public-safety and doc-visual checks |
+| `demo-ids.template.json` | Template for your tenant, deployment options and live identifiers; copy it to `demo-ids.local.json` |
+| `.upstream/` | Created by the live script: Microsoft's two sample repositories at the pinned commits, with the settings they generate. Gitignored |
 | `CHANGELOG.md` | Release notes, sources and corrections |
 
 ## Distribution
 
-Commit the repository as it is. `.gitignore` excludes populated identifiers (`demo-ids.local.json` and `*.local.*`), secrets and local tool output, and `demo-ids.template.json` is the committed template. Never commit populated identifiers, tenant or subscription IDs, API keys or secrets. There is no pipeline because there is nothing to deploy; if you add continuous integration, run `uv run --with pytest pytest -q` and `python scripts/export_diagrams.py docs/assets --check`.
+Commit the repository as it is. `.gitignore` excludes populated identifiers (`demo-ids.local.json` and `*.local.*`), secrets, the `.upstream/` folder with the sample's generated `.env` files, and local tool output, and `demo-ids.template.json` is the committed template. Never commit populated identifiers, tenant or subscription IDs, API keys or secrets; a test fails if a GUID that is not a public product constant appears in a doc or script. There is no pipeline, because a person deploys the live demo with their own identity; if you add continuous integration, run `uv run --with pytest pytest -q` and `python scripts/export_diagrams.py docs/assets --check`, and keep deployment out of it.
 
 > [!IMPORTANT]
 > Icons are Microsoft's official architecture icons, used as their terms allow; see [`docs/assets/icons/README.md`](./docs/assets/icons/README.md). Keep the product name next to each icon and do not crop, recolor or distort them.
@@ -157,7 +210,7 @@ Commit the repository as it is. `.gitignore` excludes populated identifiers (`de
 
 | Artifact | What it records |
 |---|---|
-| [`CHANGELOG.md`](./CHANGELOG.md) | The v1.0.0 entry: sources checked, claims corrected and caveats |
+| [`CHANGELOG.md`](./CHANGELOG.md) | The v1.1.0 entry: what changed, how the live deployment was validated, sources checked, claims corrected and caveats |
 | [`docs/01-architecture.md`](./docs/01-architecture.md#locked-decisions) | The locked decisions and their rationale |
 
 ---

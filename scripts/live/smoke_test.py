@@ -1,0 +1,391 @@
+"""Live smoke test for the Microsoft IQ showcase deployment.
+
+Run it through ``live-demo.ps1 -Action Test``. It executes inside the sample's own locked Python
+environment (it needs mcp, httpx, azure-identity and python-dotenv) and signs in with the Azure
+Developer CLI, never with the ambient az login.
+
+What it checks, against the questions and facts in ``expectations.json``:
+  Foundry IQ         the Azure AI Search knowledge bases answer through their MCP endpoint, with sources.
+  Fabric IQ data     the lakehouse holds the sample retail tables and the numbers the story quotes. This
+                     reads the lakehouse through the Fabric and OneLake REST APIs, so it works even when
+                     the ontology preview feature is switched off in your tenant.
+  Fabric IQ ontology the ontology MCP endpoint returns the same facts. Needs the ontology preview feature.
+Work IQ and Web IQ are readiness rows only: they need a Microsoft 365 Copilot license, tenant
+consent and seeded mail (Work IQ) or a preview key (Web IQ), so they are never exercised here.
+"""
+from __future__ import annotations
+
+import argparse
+import asyncio
+import csv
+import io
+import json
+import re
+import sys
+import time
+from dataclasses import asdict, dataclass
+from datetime import timedelta
+from pathlib import Path
+
+SEARCH_SCOPE = "https://search.azure.com/.default"
+FABRIC_SCOPE = "https://api.fabric.microsoft.com/.default"
+STORAGE_SCOPE = "https://storage.azure.com/.default"
+FABRIC_API = "https://api.fabric.microsoft.com/v1"
+ONELAKE = "https://onelake.dfs.fabric.microsoft.com"
+KB_API_VERSION = "2026-05-01-preview"
+HERE = Path(__file__).resolve().parent
+
+_settings: dict[str, str] = {}
+
+
+@dataclass
+class Outcome:
+    id: str
+    area: str
+    name: str
+    status: str = "SKIP"  # PASS, FAIL, WARN or SKIP
+    detail: str = ""
+    seconds: float = 0.0
+    excerpt: str = ""
+
+
+def load_settings(env_file: Path) -> None:
+    """Read the sample's generated .env file; process environment variables fill any gaps."""
+    from dotenv import dotenv_values
+
+    _settings.clear()
+    _settings.update({key: value for key, value in dotenv_values(env_file).items() if value})
+
+
+def setting(name: str, default: str = "") -> str:
+    import os
+
+    return _settings.get(name) or os.environ.get(name, default)
+
+
+def normalize(text: str) -> str:
+    return re.sub(r"\s+", " ", text).lower()
+
+
+def excerpt(text: str, needles: list[str], width: int = 220) -> str:
+    """Return a short single-line window around the first needle that occurs in the text."""
+    flat = re.sub(r"\s+", " ", text).strip()
+    for needle in needles:
+        at = flat.lower().find(needle.lower())
+        if at >= 0:
+            start = max(0, at - width // 3)
+            return ("..." if start else "") + flat[start : start + width] + ("..." if start + width < len(flat) else "")
+    return flat[:width] + ("..." if len(flat) > width else "")
+
+
+def evaluate(text: str, expect: dict) -> tuple[str, str]:
+    """Judge a response against expectAll (every substring), expectAny (one substring) and expectRegex (one pattern)."""
+    flat = normalize(text)
+    if not flat.strip():
+        return "FAIL", "the response was empty"
+    problems = []
+    missing = [token for token in expect.get("expectAll", []) if normalize(token) not in flat]
+    if missing:
+        problems.append("missing: " + ", ".join(missing))
+    any_tokens = expect.get("expectAny", [])
+    if any_tokens and not any(normalize(token) in flat for token in any_tokens):
+        problems.append("none of: " + ", ".join(any_tokens))
+    patterns = expect.get("expectRegex", [])
+    if patterns and not any(re.search(pattern, flat) for pattern in patterns):
+        problems.append("no pattern matched: " + ", ".join(patterns))
+    if problems:
+        return "FAIL", "; ".join(problems)
+    matched = expect.get("expectAll", []) or expect.get("expectAny", []) or ["pattern"]
+    return "PASS", "found " + ", ".join(matched[:8]) + (" ..." if len(matched) > 8 else "")
+
+
+def build_rows(main: list[dict], check: dict, joined: list[dict] | None) -> dict[str, str]:
+    """Filter the main table, join a label (and optionally a value) from a second table, return label -> value."""
+    where = check.get("where", {})
+    selected = [row for row in main if all(row.get(column) == wanted for column, wanted in where.items())]
+    join = check["join"]
+    index = {row[join["on"]]: row for row in (joined or [])}
+    found = {}
+    for row in selected:
+        target = index.get(row[join["on"]])
+        if target is not None:
+            found[target[join["label"]]] = target[join["value"]] if join.get("value") else row[check["value"]]
+    return found
+
+
+def evaluate_rows(found: dict[str, str], check: dict) -> tuple[str, str]:
+    """Compare label -> value pairs with expectRows (exact values) and expectAbsent (labels that must not appear)."""
+    problems = []
+    for label, expected in check.get("expectRows", {}).items():
+        if label not in found:
+            problems.append(f"{label}: no row")
+        elif found[label] != expected:
+            problems.append(f"{label}: expected {expected}, found {found[label]}")
+    present = [label for label in check.get("expectAbsent", []) if label in found]
+    if present:
+        problems.append("should have no row: " + ", ".join(present))
+    if problems:
+        return "FAIL", "; ".join(problems)
+    summary = ", ".join(f"{label} {value}" for label, value in check.get("expectRows", {}).items())
+    absent = check.get("expectAbsent", [])
+    return "PASS", summary + (f"; no row for {', '.join(absent)}" if absent else "")
+
+
+def result_text(result) -> str:
+    return "\n".join(block.text for block in result.content if getattr(block, "type", "") == "text")
+
+
+def retrieve_arguments(tool, queries: list[str]) -> dict:
+    """Build the arguments for a knowledge-base retrieve tool from its advertised input schema."""
+    properties = (getattr(tool, "inputSchema", None) or {}).get("properties", {})
+    if "queries" in properties:
+        return {"queries": queries}
+    for name in ("query", "request"):
+        if name in properties:
+            return {name: queries[0]}
+    return {"queries": queries}
+
+
+def open_session(url: str, scope: str, *, redirects: bool):
+    """Open an authenticated MCP session over streamable HTTP, signed in through azd for the target tenant."""
+    from contextlib import asynccontextmanager
+
+    import httpx
+    from azure.identity import AzureDeveloperCliCredential
+    from mcp import ClientSession
+    from mcp.client.streamable_http import streamable_http_client
+
+    @asynccontextmanager
+    async def manager():
+        token = AzureDeveloperCliCredential(tenant_id=setting("AZURE_TENANT_ID")).get_token(scope).token
+        async with httpx.AsyncClient(
+            headers={"Authorization": f"Bearer {token}"},
+            follow_redirects=redirects,
+            timeout=httpx.Timeout(30, read=300),
+        ) as http_client:
+            async with streamable_http_client(url, http_client=http_client) as (read, write, _):
+                async with ClientSession(read, write) as session:
+                    await session.initialize()
+                    yield session
+
+    return manager()
+
+
+async def with_retries(operation, attempts: int = 2, delay: float = 8.0):
+    for attempt in range(1, attempts + 1):
+        try:
+            return await operation()
+        except Exception as error:  # noqa: BLE001 - surface the last error after the final attempt
+            if attempt == attempts:
+                raise
+            print(f"    retrying after {type(error).__name__}: {str(error)[:120]}", file=sys.stderr)
+            await asyncio.sleep(delay)
+
+
+async def run_foundry(checks: list[dict], timeout: int, api_version: str) -> list[Outcome]:
+    endpoint = setting("AZURE_AI_SEARCH_SERVICE_ENDPOINT").rstrip("/")
+    outcomes = []
+    for check in checks:
+        outcome = Outcome(check["id"], "Foundry IQ", check["name"])
+        started = time.monotonic()
+        if not endpoint:
+            outcome.detail = "AZURE_AI_SEARCH_SERVICE_ENDPOINT is not set; deploy first"
+            outcomes.append(outcome)
+            continue
+        url = f"{endpoint}/knowledgebases/{check['knowledgeBase']}/mcp?api-version={api_version}"
+
+        async def call(check=check, url=url):
+            async with open_session(url, SEARCH_SCOPE, redirects=False) as session:
+                tools = (await session.list_tools()).tools
+                if check["type"] == "tools":
+                    return "\n".join(tool.name for tool in tools)
+                tool = next((t for t in tools if t.name == "knowledge_base_retrieve"), tools[0])
+                result = await session.call_tool(
+                    tool.name,
+                    retrieve_arguments(tool, check["queries"]),
+                    read_timeout_seconds=timedelta(seconds=timeout),
+                )
+                if getattr(result, "isError", False):
+                    raise RuntimeError(result_text(result)[:300])
+                return result_text(result)
+
+        try:
+            text = await with_retries(call)
+            outcome.status, outcome.detail = evaluate(text, check)
+            outcome.excerpt = excerpt(text, check.get("expectAll", []) + check.get("expectAny", []))
+        except Exception as error:  # noqa: BLE001
+            outcome.status, outcome.detail = "FAIL", f"{type(error).__name__}: {str(error)[:200]}"
+        outcome.seconds = round(time.monotonic() - started, 1)
+        outcomes.append(outcome)
+    return outcomes
+
+
+async def run_fabric(checks: list[dict], timeout: int) -> list[Outcome]:
+    url = setting("FABRIC_ONTOLOGY_MCP_URL")
+    outcomes = []
+    available: list[str] | Exception | None = None
+    if url:
+        discovery = Outcome("FABRIC-0", "Fabric IQ", "Ontology endpoint answers and lists its tools")
+        started = time.monotonic()
+
+        async def discover():
+            async with open_session(url, FABRIC_SCOPE, redirects=True) as session:
+                return [tool.name for tool in (await session.list_tools()).tools]
+
+        try:
+            available = await with_retries(discover, attempts=3)
+            discovery.status, discovery.detail = "PASS", "tools: " + ", ".join(available)
+        except Exception as error:  # noqa: BLE001
+            available = error
+            discovery.status, discovery.detail = "FAIL", f"{type(error).__name__}: {str(error)[:200]}"
+        discovery.seconds = round(time.monotonic() - started, 1)
+        outcomes.append(discovery)
+    for check in checks:
+        outcome = Outcome(check["id"], "Fabric IQ", check["name"])
+        started = time.monotonic()
+        if not url:
+            outcome.detail = ("FABRIC_ONTOLOGY_MCP_URL is not set, so the ontology was not created. If the deployment reported FeatureNotAvailable, "
+                              "a Fabric administrator must enable the ontology preview tenant setting; see the live deployment guide")
+            outcomes.append(outcome)
+            continue
+        if isinstance(available, Exception):
+            outcome.status, outcome.detail = "FAIL", "the endpoint could not be reached"
+            outcomes.append(outcome)
+            continue
+        if available is not None and check["tool"] not in available:
+            outcome.status = "FAIL"
+            outcome.detail = f"the endpoint does not expose '{check['tool']}'; it exposes: {', '.join(available)}"
+            outcomes.append(outcome)
+            continue
+
+        async def call(check=check):
+            async with open_session(url, FABRIC_SCOPE, redirects=True) as session:
+                result = await session.call_tool(
+                    check["tool"], check.get("arguments", {}), read_timeout_seconds=timedelta(seconds=timeout)
+                )
+                if getattr(result, "isError", False):
+                    raise RuntimeError(result_text(result)[:300])
+                return result_text(result)
+
+        try:
+            text = await with_retries(call, attempts=3)
+            outcome.status, outcome.detail = evaluate(text, check)
+            outcome.excerpt = excerpt(text, check.get("expectAll", []) + check.get("expectAny", []))
+        except Exception as error:  # noqa: BLE001
+            outcome.status, outcome.detail = "FAIL", f"{type(error).__name__}: {str(error)[:200]}"
+        outcome.seconds = round(time.monotonic() - started, 1)
+        outcomes.append(outcome)
+    return outcomes
+
+
+def azd_token(scope: str) -> str:
+    from azure.identity import AzureDeveloperCliCredential
+
+    return AzureDeveloperCliCredential(tenant_id=setting("AZURE_TENANT_ID")).get_token(scope).token
+
+
+def run_fabric_data(checks: list[dict]) -> list[Outcome]:
+    """Check the lakehouse tables and the numbers the story quotes, through the Fabric and OneLake REST APIs."""
+    import httpx
+
+    workspace = setting("FABRIC_WORKSPACE_ID")
+    outcomes = [Outcome(c["id"], "Fabric IQ data", c["name"]) for c in checks]
+    if not workspace:
+        for outcome in outcomes:
+            outcome.detail = "FABRIC_WORKSPACE_ID is not set; deploy with Fabric enabled first"
+        return outcomes
+    fabric = {"Authorization": f"Bearer {azd_token(FABRIC_SCOPE)}"}
+    storage = {"Authorization": f"Bearer {azd_token(STORAGE_SCOPE)}", "x-ms-version": "2023-11-03"}
+    lakehouses: dict[str, str] = {}
+    with httpx.Client(timeout=60) as client:
+        try:
+            listing = client.get(f"{FABRIC_API}/workspaces/{workspace}/lakehouses", headers=fabric)
+            listing.raise_for_status()
+            lakehouses = {item["displayName"]: item["id"] for item in listing.json().get("value", [])}
+        except Exception as error:  # noqa: BLE001
+            for outcome in outcomes:
+                outcome.status, outcome.detail = "FAIL", f"could not list lakehouses: {type(error).__name__}: {str(error)[:160]}"
+            return outcomes
+
+        def csv_rows(lakehouse_id: str, filename: str) -> list[dict]:
+            response = client.get(f"{ONELAKE}/{workspace}/{lakehouse_id}/Files/{filename}", headers=storage)
+            response.raise_for_status()
+            return list(csv.DictReader(io.StringIO(response.content.decode("utf-8-sig"))))
+
+        for check, outcome in zip(checks, outcomes):
+            started = time.monotonic()
+            lakehouse_id = lakehouses.get(check["lakehouse"])
+            if not lakehouse_id:
+                outcome.status, outcome.detail = "FAIL", f"lakehouse '{check['lakehouse']}' not found; found: {', '.join(lakehouses) or 'none'}"
+                continue
+            try:
+                if check["type"] == "tables":
+                    tables = client.get(f"{FABRIC_API}/workspaces/{workspace}/lakehouses/{lakehouse_id}/tables", headers=fabric)
+                    tables.raise_for_status()
+                    names = [table["name"] for table in tables.json().get("data", [])]
+                    outcome.status, outcome.detail = evaluate("\n".join(names), check)
+                    outcome.excerpt = f"{len(names)} tables: " + ", ".join(names)
+                else:
+                    main = csv_rows(lakehouse_id, check["file"])
+                    joined = csv_rows(lakehouse_id, check["join"]["file"])
+                    found = build_rows(main, check, joined)
+                    outcome.status, outcome.detail = evaluate_rows(found, check)
+                    outcome.excerpt = ", ".join(f"{label} {value}" for label, value in sorted(found.items()))
+            except Exception as error:  # noqa: BLE001
+                outcome.status = "FAIL"
+                outcome.detail = f"{type(error).__name__}: {str(error)[:200]} (is the Fabric capacity running?)"
+            outcome.seconds = round(time.monotonic() - started, 1)
+    return outcomes
+
+
+def readiness_rows() -> list[Outcome]:
+    web_key = bool(setting("WEB_IQ_KEY"))
+    return [
+        Outcome("WORK-1", "Work IQ", "Not exercised", "SKIP",
+                "needs a Microsoft 365 Copilot license, tenant consent and seeded mail; see the live deployment guide"),
+        Outcome("WEB-1", "Web IQ", "Not exercised", "SKIP",
+                "WEB_IQ_KEY is set but the smoke test does not call Web IQ" if web_key else "no WEB_IQ_KEY; Web IQ needs a preview key"),
+    ]
+
+
+def print_table(outcomes: list[Outcome]) -> None:
+    for o in outcomes:
+        print(f"[{o.status:<4}] {o.id:<10} {o.seconds:>6.1f}s  {o.area}: {o.name}")
+        if o.detail:
+            print(f"         {o.detail}")
+    counts = {status: sum(1 for o in outcomes if o.status == status) for status in ("PASS", "WARN", "FAIL", "SKIP")}
+    print("\nSummary: " + ", ".join(f"{n} {status.lower()}" for status, n in counts.items()))
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Live smoke test for the Microsoft IQ showcase deployment.")
+    parser.add_argument("--env-file", required=True, help="The .env file the sample generated during provisioning.")
+    parser.add_argument("--expectations", default=str(HERE / "expectations.json"), help="Questions and expected facts.")
+    parser.add_argument("--only", choices=["all", "foundry", "fabric"], default="all", help="Limit the run to one area.")
+    parser.add_argument("--timeout", type=int, default=120, help="Seconds to wait for each answer (Fabric answers take 30 to 60).")
+    parser.add_argument("--kb-api-version", default=KB_API_VERSION,
+                        help="Search REST api-version for the knowledge base MCP endpoint. The default is the one the pinned sample's notebooks use; "
+                             "Microsoft Learn's current guidance names newer versions, so pass one if this one has been retired.")
+    parser.add_argument("--json-out", help="Write the results to this JSON file.")
+    args = parser.parse_args(argv)
+
+    load_settings(Path(args.env_file))
+    expectations = json.loads(Path(args.expectations).read_text(encoding="utf-8"))
+
+    outcomes: list[Outcome] = []
+    if args.only in ("all", "foundry"):
+        outcomes += asyncio.run(run_foundry(expectations["foundryIq"], args.timeout, args.kb_api_version))
+    if args.only in ("all", "fabric"):
+        outcomes += run_fabric_data(expectations.get("fabricData", []))
+        outcomes += asyncio.run(run_fabric(expectations["fabricIq"], args.timeout))
+    if args.only == "all":
+        outcomes += readiness_rows()
+
+    print_table(outcomes)
+    if args.json_out:
+        Path(args.json_out).write_text(json.dumps([asdict(o) for o in outcomes], indent=2), encoding="utf-8")
+    return 1 if any(o.status == "FAIL" for o in outcomes) else 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

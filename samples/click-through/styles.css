@@ -504,7 +504,7 @@ body.notes-open .notes { display: block; }
 .graph__edge { stroke-width: 1.6; }
 .graph__edge-label { fill: var(--ink2); font: 11px var(--font); }
 .graph__pill { fill: #A4262C; }
-.graph__pill-text { fill: #fff; font: 700 10.5px var(--font); }
+.graph__node .graph__pill-text { fill: #fff; font: 700 10.5px var(--font); }
 
 .rule { padding: 8px 12px; border-left: 4px solid var(--iq); border-radius: 6px; background: color-mix(in srgb, var(--iq) 7%, #fff); }
 .rule__title { color: var(--iq-ink); font-size: 11.5px; font-weight: 700; letter-spacing: .06em; text-transform: uppercase; }

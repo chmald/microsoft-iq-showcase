@@ -12,7 +12,7 @@
 <img src="./assets/icons/purview.svg" width="40" alt="Microsoft Purview"/>
 </p>
 
-![Foundry IQ](./assets/badges/foundry-iq.svg) ![Static only](./assets/badges/static-only.svg)
+![Foundry IQ](./assets/badges/foundry-iq.svg) ![Partly live-tested](./assets/badges/partly-live-tested.svg)
 
 Foundry IQ gives agents curated institutional knowledge: policies, authoritative documents and reusable knowledge bases, returned with citations. Trimming to the person asking depends on configured ACLs and the user's token. This page covers what a knowledge base is, how agentic retrieval plans and searches, which agents can call it, what you need to run it and where the documented traps are. Facts were read from Microsoft Learn and the Ignite 2026 announcement on 2026-12-18.
 
@@ -38,6 +38,9 @@ Foundry IQ gives agents curated institutional knowledge: policies, authoritative
 | <img src="./assets/icons/ai-search.svg" width="20" alt=""/> **Knowledge sources** | Connections to indexed or remote content | Indexed sources are ingested into a search index; remote sources are queried in place |
 | <img src="./assets/icons/foundry-models.svg" width="20" alt=""/> **Agentic retrieval** | A multi-query pipeline | Decomposes the question, runs sub-queries in parallel and reranks semantically; uses an optional model for planning |
 | <img src="./assets/icons/foundry-agent-service.svg" width="20" alt=""/> **Callers** | Foundry Agent Service, Microsoft Agent Framework and custom apps | Call the knowledge base REST API or the Azure AI Search SDKs |
+
+> [!NOTE]
+> **Naming.** Microsoft Learn and the pricing page now title the service *Foundry IQ (Azure AI Search)*. The Azure resource type (`Microsoft.Search/searchServices`), the SDK names and Microsoft's sample repositories still say Azure AI Search. This pattern says **Azure AI Search** for the Azure resource you create and pay for, and **Foundry IQ** for the knowledge-base capability on it.
 
 ## Agentic retrieval step by step
 

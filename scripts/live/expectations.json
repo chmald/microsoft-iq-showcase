@@ -1,0 +1,100 @@
+{
+  "_note": "The facts the live smoke test expects from Microsoft's public sample data (the pinned iqdeepdive and iq-series revisions). This is the only domain-specific surface of the live tests: if you point the deployment at different data, edit this file, not smoke_test.py. Matching is case-insensitive and ignores repeated whitespace.",
+  "foundryIq": [
+    {
+      "id": "FOUNDRY-1",
+      "name": "HR knowledge base exposes the retrieve tool",
+      "knowledgeBase": "contoso-company-kb-minimal",
+      "type": "tools",
+      "expectAll": ["knowledge_base_retrieve"]
+    },
+    {
+      "id": "FOUNDRY-2",
+      "name": "Role question is answered from the role library with the Chief Operating Officer",
+      "knowledgeBase": "contoso-company-kb-minimal",
+      "type": "retrieve",
+      "queries": ["Which job roles are responsible for inventory strategy and budget oversight?"],
+      "expectAll": ["Chief Operating Officer"],
+      "expectAny": ["role_library", "role library"]
+    },
+    {
+      "id": "FOUNDRY-3",
+      "name": "IQ Series NASA knowledge base answers with cited sources",
+      "knowledgeBase": "earth-knowledge-base",
+      "type": "retrieve",
+      "queries": ["Why do suburban areas show larger December brightening than urban cores?"],
+      "expectAny": ["references", "citation", "sourceData", "page_number"]
+    }
+  ],
+  "fabricData": [
+    {
+      "id": "FABRIC-LH-1",
+      "name": "Lakehouse holds the sample retail tables as Delta tables",
+      "type": "tables",
+      "lakehouse": "ContosoDIYLakehouse",
+      "expectAll": ["products", "stores", "inventory", "suppliers", "product_suppliers"]
+    },
+    {
+      "id": "FABRIC-LH-2",
+      "name": "Lakehouse stock for the hammer: Seattle 30, Tacoma 106; three stores do not stock it",
+      "type": "rows",
+      "lakehouse": "ContosoDIYLakehouse",
+      "file": "inventory.csv",
+      "where": { "sku": "HTHM001600" },
+      "join": { "file": "stores.csv", "on": "store_id", "label": "city" },
+      "value": "available_quantity",
+      "expectRows": { "Seattle": "30", "Tacoma": "106", "Everett": "72", "Spokane": "48", "Online": "78" },
+      "expectAbsent": ["Bellevue", "Redmond", "Kirkland"]
+    },
+    {
+      "id": "FABRIC-LH-3",
+      "name": "Lakehouse suppliers for the hammer: 12 and 3 day lead times",
+      "type": "rows",
+      "lakehouse": "ContosoDIYLakehouse",
+      "file": "product_suppliers.csv",
+      "where": { "sku": "HTHM001600" },
+      "join": { "file": "suppliers.csv", "on": "supplier_id", "label": "supplier_name", "value": "lead_time_days" },
+      "expectRows": { "Olympic Outdoor Goods": "12", "Harbor Home Products": "3" }
+    }
+  ],
+  "fabricIq": [
+    {
+      "id": "FABRIC-1",
+      "name": "Ontology exposes the expected entity types",
+      "type": "tool",
+      "tool": "list_ontology_entities",
+      "arguments": {},
+      "expectAll": ["Store", "Inventory", "Product", "Supplier", "Category"]
+    },
+    {
+      "id": "FABRIC-2",
+      "name": "Hammer stock by store matches the sample data (Seattle 30, Tacoma 106)",
+      "type": "tool",
+      "tool": "ask_ontology",
+      "arguments": {
+        "request": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?"
+      },
+      "expectAll": ["Seattle", "30", "Tacoma", "106", "Everett", "72", "Spokane", "48"]
+    },
+    {
+      "id": "FABRIC-3",
+      "name": "Bellevue does not stock the hammer",
+      "type": "tool",
+      "tool": "ask_ontology",
+      "arguments": {
+        "request": "Does the Bellevue store carry the Professional Claw Hammer (SKU HTHM001600)? Answer yes or no, and give the available quantity only if it does."
+      },
+      "expectRegex": ["\\bno\\b", "\\bnot\\b", "n't", "\\bnone\\b", "\\bzero\\b"]
+    },
+    {
+      "id": "FABRIC-4",
+      "name": "Supplier lead times match the sample data (12 and 3 days)",
+      "type": "tool",
+      "tool": "ask_ontology",
+      "arguments": {
+        "request": "Which suppliers supply the Professional Claw Hammer (SKU HTHM001600), and what are their lead times in days?"
+      },
+      "expectAll": ["Olympic Outdoor Goods", "12", "Harbor Home Products", "3"]
+    }
+  ]
+}

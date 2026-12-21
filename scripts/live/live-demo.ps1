@@ -1,0 +1,942 @@
+#Requires -Version 7.0
+<#
+.SYNOPSIS
+  Deploys, tests and tears down the live Microsoft IQ demo on Microsoft's public sample data.
+
+.DESCRIPTION
+  One entry point over two public Microsoft sample repositories, pinned in upstream.lock.json:
+    iqdeepdive  provisions a Foundry project, Azure AI Search knowledge bases over sample HR documents
+                and an optional Fabric lakehouse and ontology for a fictional home-improvement retailer.
+    iq-series   adds a second knowledge base (NASA Earth at Night) and ready-to-run cookbook settings.
+  Both repositories share one Foundry project, one Search service and one set of model deployments.
+
+  Identity: the Azure Developer CLI (azd) is the only authority. Every token is requested for the
+  tenant in your identifiers file and its tenant claim is verified, so the ambient az login (which may
+  point at another tenant) is never used.
+
+  Actions
+    Plan      Print the resolved settings and the steps. Makes no network calls.
+    Check     Read-only preflight: tools, identity, subscription, roles, quota, Fabric, Work IQ readiness.
+    Deploy    Check, fetch the pinned sources, provision, seed, write settings, record outputs.
+    Test      Run the live smoke test (Foundry IQ and Fabric IQ) against the deployed environment.
+    Pause     Suspend the Fabric capacity (stops its hourly billing).
+    Resume    Resume the Fabric capacity.
+    Teardown  Delete the Fabric workspace the sample created, then every Azure resource (azd down --purge).
+
+.PARAMETER IdsFile
+  Path to the identifiers file. Defaults to demo-ids.local.json in the repository root.
+
+.PARAMETER Only
+  Test only: limit the smoke test to one area (all, foundry or fabric).
+
+.PARAMETER SkipFabric
+  Do not create or use Fabric items, whatever the identifiers file says.
+
+.PARAMETER SkipIqSeries
+  Do not seed the IQ Series sample or write its cookbook settings.
+
+.PARAMETER ShowIds
+  Print full identifiers instead of masked ones (the default masks GUIDs, which is safer when sharing a screen).
+
+.PARAMETER Force
+  Teardown only: skip the typed confirmation.
+
+.EXAMPLE
+  ./scripts/live/live-demo.ps1 -Action Check
+
+.EXAMPLE
+  ./scripts/live/live-demo.ps1 -Action Deploy
+#>
+[CmdletBinding()]
+param(
+    [Parameter(Mandatory, Position = 0)]
+    [ValidateSet('Plan', 'Check', 'Deploy', 'Test', 'Pause', 'Resume', 'Teardown')]
+    [string]$Action,
+
+    [string]$IdsFile,
+
+    [ValidateSet('all', 'foundry', 'fabric')]
+    [string]$Only = 'all',
+
+    [switch]$SkipFabric,
+    [switch]$SkipIqSeries,
+    [switch]$ShowIds,
+    [switch]$Force
+)
+
+Set-StrictMode -Version Latest
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+if ([Console]::IsOutputRedirected) { $PSStyle.OutputRendering = 'PlainText' }
+
+$Root = Split-Path -Parent (Split-Path -Parent $PSScriptRoot)
+$Work = Join-Path $Root '.upstream'
+$DeepDive = Join-Path $Work 'iqdeepdive'
+$IqSeries = Join-Path $Work 'iq-series'
+if (-not $IdsFile) { $IdsFile = Join-Path $Root 'demo-ids.local.json' }
+$Lock = Get-Content -Raw (Join-Path $PSScriptRoot 'upstream.lock.json') | ConvertFrom-Json
+
+$ArmBase = 'https://management.azure.com'
+$ArmScope = 'https://management.azure.com/.default'
+$FabricBase = 'https://api.fabric.microsoft.com/v1'
+$FabricScope = 'https://api.fabric.microsoft.com/.default'
+$GraphBase = 'https://graph.microsoft.com/v1.0'
+$GraphScope = 'https://graph.microsoft.com/.default'
+$CapacityApi = '2023-11-01'
+$GuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
+
+$script:Results = [System.Collections.Generic.List[object]]::new()
+$script:Tokens = @{}
+$script:Identity = $null
+$script:FabricCapacityId = $null
+$script:FabricWorkspaceId = $null
+
+# ----------------------------------------------------------------------------------------------
+# Output helpers
+# ----------------------------------------------------------------------------------------------
+function Hide-Id([string]$Value) {
+    if ($ShowIds -or [string]::IsNullOrEmpty($Value)) { return $Value }
+    [regex]::Replace($Value, $GuidPattern, { param($m) $m.Value.Substring(0, 8) + '-****' })
+}
+
+function Write-Step([string]$Text) { Write-Host "`n==> $Text" -ForegroundColor Cyan }
+function Write-Note([string]$Text) { Write-Host "    $(Hide-Id $Text)" -ForegroundColor DarkGray }
+
+function Add-Result {
+    param(
+        [string]$Area, [string]$Check,
+        [ValidateSet('PASS', 'WARN', 'FAIL', 'INFO')][string]$Status,
+        [string]$Detail, [string]$Fix = ''
+    )
+    $script:Results.Add([pscustomobject]@{ Area = $Area; Check = $Check; Status = $Status; Detail = (Hide-Id $Detail); Fix = $Fix })
+}
+
+function Show-Results {
+    $paint = { param($status)
+        if ([Console]::IsOutputRedirected) { return $status }
+        $color = switch ($status) { 'PASS' { $PSStyle.Foreground.Green } 'WARN' { $PSStyle.Foreground.Yellow } 'FAIL' { $PSStyle.Foreground.Red } default { $PSStyle.Foreground.Cyan } }
+        "$color$status$($PSStyle.Reset)"
+    }
+    $script:Results | ForEach-Object {
+        [pscustomobject]@{ Area = $_.Area; Check = $_.Check; Status = (& $paint $_.Status); Detail = $_.Detail }
+    } | Format-Table -AutoSize -Wrap | Out-String -Width 220 | Write-Host
+
+    $counts = $script:Results | Group-Object Status -AsHashTable -AsString
+    $n = { param($k) if ($counts.ContainsKey($k)) { $counts[$k].Count } else { 0 } }
+    Write-Host ("Summary: {0} pass, {1} warn, {2} fail, {3} info" -f (& $n 'PASS'), (& $n 'WARN'), (& $n 'FAIL'), (& $n 'INFO'))
+
+    $fixes = $script:Results | Where-Object { $_.Status -in 'WARN', 'FAIL' -and $_.Fix }
+    if ($fixes) {
+        Write-Host "`nHow to fix:"
+        foreach ($f in $fixes) { Write-Host ("  [{0}] {1} / {2}: {3}" -f $f.Status, $f.Area, $f.Check, $f.Fix) }
+    }
+}
+
+# ----------------------------------------------------------------------------------------------
+# Configuration
+# ----------------------------------------------------------------------------------------------
+function Get-Setting($Table, [string]$Path, $Default = $null) {
+    $node = $Table
+    foreach ($part in $Path.Split('.')) {
+        if ($node -is [System.Collections.IDictionary] -and $node.Contains($part)) { $node = $node[$part] } else { return $Default }
+    }
+    if ($null -eq $node) { return $Default }
+    if ($node -is [string] -and ($node.Trim() -eq '' -or $node -match '^<.*>$')) { return $Default }
+    $node
+}
+
+function Read-Config {
+    if (-not (Test-Path $IdsFile)) {
+        throw "No identifiers file at '$IdsFile'. Copy demo-ids.template.json to demo-ids.local.json and set tenant.tenantId and tenant.subscriptionId."
+    }
+    $ids = Get-Content -Raw $IdsFile | ConvertFrom-Json -AsHashtable
+    $cfg = [ordered]@{
+        TenantId         = Get-Setting $ids 'tenant.tenantId'
+        SubscriptionId   = Get-Setting $ids 'tenant.subscriptionId'
+        EnvName          = Get-Setting $ids 'deployment.environmentName' 'iq-showcase'
+        Location         = Get-Setting $ids 'deployment.location' 'swedencentral'
+        SearchSku        = Get-Setting $ids 'deployment.searchSku' 'basic'
+        FabricMode       = if ($SkipFabric) { 'none' } else { Get-Setting $ids 'deployment.fabric' 'create' }
+        FabricCapacity   = Get-Setting $ids 'deployment.fabricCapacityName'
+        FabricCapacityRg = Get-Setting $ids 'deployment.fabricCapacityResourceGroup'
+        SeedIqSeries     = (-not $SkipIqSeries) -and [bool](Get-Setting $ids 'deployment.seedIqSeries' $true)
+        Python           = Get-Setting $ids 'deployment.python'
+    }
+    $cfg.ResourceGroup = Get-Setting $ids 'deployment.resourceGroup' ("rg-" + $cfg.EnvName)
+
+    foreach ($key in 'TenantId', 'SubscriptionId') {
+        if (-not $cfg[$key] -or $cfg[$key] -notmatch "^$GuidPattern$") {
+            throw "tenant.$($key.Substring(0,1).ToLower() + $key.Substring(1)) in '$IdsFile' must be a GUID. Replace the placeholder with the value for your own demo tenant."
+        }
+    }
+    if ($cfg.EnvName -notmatch '^[a-z][a-z0-9-]{1,18}[a-z0-9]$') {
+        throw "deployment.environmentName '$($cfg.EnvName)' must be 3-20 characters: lowercase letters, digits and hyphens, starting with a letter."
+    }
+    if ($cfg.SearchSku -notin 'basic', 'standard', 'standard2', 'standard3', 'storage_optimized_l1', 'storage_optimized_l2') {
+        throw "deployment.searchSku '$($cfg.SearchSku)' is not a supported Search SKU for the pinned template."
+    }
+    if ($cfg.FabricMode -notin 'create', 'existing', 'none') {
+        throw "deployment.fabric must be create, existing or none (found '$($cfg.FabricMode)')."
+    }
+    if ($cfg.FabricMode -eq 'existing' -and (-not $cfg.FabricCapacity -or -not $cfg.FabricCapacityRg)) {
+        throw "deployment.fabric is 'existing': set deployment.fabricCapacityName and deployment.fabricCapacityResourceGroup."
+    }
+    $cfg
+}
+
+function Resolve-PythonRequest {
+    if ($Cfg.Python) { return $Cfg.Python }
+    # Windows on Arm has no native wheel for every locked package (for example cryptography), so use x64 Python.
+    if ($IsWindows -and [System.Runtime.InteropServices.RuntimeInformation]::OSArchitecture -eq 'Arm64') { return 'cpython-3.13-windows-x86_64-none' }
+    '3.13'
+}
+
+# ----------------------------------------------------------------------------------------------
+# Native commands, tokens and REST
+# ----------------------------------------------------------------------------------------------
+function Invoke-Native {
+    param([Parameter(Mandatory)][string]$File, [string[]]$Arguments = @())
+    $output = & $File @Arguments 2>&1
+    if ($LASTEXITCODE -ne 0) { throw "'$File $($Arguments -join ' ')' failed (exit $LASTEXITCODE):`n$(($output | Out-String).Trim())" }
+    $output
+}
+
+function ConvertFrom-Jwt([string]$Token) {
+    $payload = $Token.Split('.')[1].Replace('-', '+').Replace('_', '/')
+    $payload += '=' * ((4 - $payload.Length % 4) % 4)
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($payload)) | ConvertFrom-Json
+}
+
+function Get-AzdToken([string]$Scope) {
+    $cached = $script:Tokens[$Scope]
+    if ($cached -and $cached.Expires -gt [DateTimeOffset]::UtcNow.AddMinutes(5)) { return $cached.Token }
+    $raw = & azd auth token --scope $Scope --tenant-id $Cfg.TenantId --output json 2>&1
+    if ($LASTEXITCODE -ne 0) {
+        throw "azd could not issue a token for the target tenant. Sign in with: azd auth login --tenant-id <tenant id from $IdsFile>`n$(($raw | Out-String).Trim())"
+    }
+    $token = ($raw | ConvertFrom-Json).token
+    $claims = ConvertFrom-Jwt $token
+    if ($claims.tid -ne $Cfg.TenantId) {
+        throw "azd issued a token for tenant $(Hide-Id $claims.tid), not the target tenant $(Hide-Id $Cfg.TenantId). Run: azd auth login --tenant-id <tenant id from $IdsFile>"
+    }
+    $script:Tokens[$Scope] = @{ Token = $token; Expires = [DateTimeOffset]::FromUnixTimeSeconds([long]$claims.exp) }
+    $token
+}
+
+function Get-Identity {
+    if ($script:Identity) { return $script:Identity }
+    $claims = ConvertFrom-Jwt (Get-AzdToken $ArmScope)
+    $upn = if ($claims.PSObject.Properties['upn']) { $claims.upn } elseif ($claims.PSObject.Properties['unique_name']) { $claims.unique_name } else { '' }
+    $isApp = $claims.PSObject.Properties['idtyp'] -and $claims.idtyp -eq 'app'
+    $script:Identity = [pscustomobject]@{ ObjectId = $claims.oid; Upn = $upn; Type = $(if ($isApp) { 'ServicePrincipal' } else { 'User' }) }
+    $script:Identity
+}
+
+function Invoke-Api {
+    param([string]$Uri, [string]$Scope, [string]$Method = 'GET', $Body = $null)
+    $request = @{
+        Uri = $Uri; Method = $Method; SkipHttpErrorCheck = $true; StatusCodeVariable = 'status'
+        Headers = @{ Authorization = "Bearer $(Get-AzdToken $Scope)" }
+    }
+    if ($null -ne $Body) { $request.Body = ($Body | ConvertTo-Json -Depth 20 -Compress); $request.ContentType = 'application/json' }
+    $status = 0
+    for ($attempt = 1; ; $attempt++) {
+        try { $response = Invoke-RestMethod @request; break }
+        catch {
+            $transport = $_.Exception -is [System.Net.Http.HttpRequestException] -or $_.Exception -is [System.Threading.Tasks.TaskCanceledException]
+            if (-not $transport -or $attempt -ge 3) { throw }
+            Start-Sleep -Seconds (2 * $attempt)
+        }
+    }
+    [pscustomobject]@{ Status = [int]$status; Body = $response }
+}
+
+function Get-ErrorText($Response) {
+    if ($Response.Body -is [string]) { return $Response.Body }
+    if ($Response.Body -and $Response.Body.PSObject.Properties['error']) {
+        $e = $Response.Body.error
+        if ($e -is [string]) { return $e }
+        if ($e.PSObject.Properties['message']) { return $e.message }
+    }
+    ($Response.Body | ConvertTo-Json -Depth 4 -Compress)
+}
+
+# ----------------------------------------------------------------------------------------------
+# azd environment helpers
+# ----------------------------------------------------------------------------------------------
+function Get-AzdValues {
+    if (-not (Test-Path $DeepDive)) { return @{} }
+    Push-Location $DeepDive
+    try {
+        $raw = & azd env get-values -e $Cfg.EnvName --output json 2>$null
+        if ($LASTEXITCODE -ne 0 -or -not $raw) { return @{} }
+        ($raw | Out-String | ConvertFrom-Json -AsHashtable)
+    } finally { Pop-Location }
+}
+
+function Read-DotEnv([string]$Path) {
+    $map = [ordered]@{}
+    if (Test-Path $Path) {
+        foreach ($line in Get-Content $Path) {
+            if ($line -match '^\s*([A-Za-z_][A-Za-z0-9_]*)\s*=\s*(.*)$') { $map[$Matches[1]] = $Matches[2].Trim().Trim('"').Trim("'") }
+        }
+    }
+    $map
+}
+
+function Merge-DotEnv([string]$Path, [System.Collections.IDictionary]$Values) {
+    $lines = [System.Collections.Generic.List[string]]::new()
+    if (Test-Path $Path) { foreach ($line in Get-Content $Path) { $lines.Add($line) } }
+    foreach ($key in $Values.Keys) {
+        $at = -1
+        for ($i = 0; $i -lt $lines.Count; $i++) { if ($lines[$i] -match "^\s*$([regex]::Escape($key))\s*=") { $at = $i; break } }
+        if ($at -ge 0) { $lines[$at] = "$key=$($Values[$key])" } else { $lines.Add("$key=$($Values[$key])") }
+    }
+    Set-Content -Path $Path -Value $lines -Encoding utf8NoBOM
+}
+
+function Get-VenvPython([string]$Project) {
+    $windows = Join-Path $Project '.venv/Scripts/python.exe'
+    if (Test-Path $windows) { return $windows }
+    Join-Path $Project '.venv/bin/python'
+}
+
+# ----------------------------------------------------------------------------------------------
+# Fabric capacity helpers
+# ----------------------------------------------------------------------------------------------
+function Get-CapacityTarget {
+    switch ($Cfg.FabricMode) {
+        'existing' { return @{ Name = $Cfg.FabricCapacity; ResourceGroup = $Cfg.FabricCapacityRg } }
+        'create' {
+            $name = (Get-AzdValues)['FABRIC_CAPACITY_NAME']
+            if (-not $name) { throw 'No Fabric capacity is recorded in the azd environment yet. Run -Action Deploy first.' }
+            return @{ Name = $name; ResourceGroup = $Cfg.ResourceGroup }
+        }
+        default { return $null }
+    }
+}
+
+function Get-ArmCapacity($Target) {
+    Invoke-Api "$ArmBase/subscriptions/$($Cfg.SubscriptionId)/resourceGroups/$($Target.ResourceGroup)/providers/Microsoft.Fabric/capacities/$($Target.Name)?api-version=$CapacityApi" $ArmScope
+}
+
+function Set-CapacityState([ValidateSet('resume', 'suspend')][string]$Verb) {
+    $target = Get-CapacityTarget
+    if (-not $target) { Write-Note 'No Fabric capacity is configured; nothing to do.'; return }
+    $wanted = if ($Verb -eq 'resume') { 'Active' } else { 'Paused' }
+    $current = Get-ArmCapacity $target
+    if ($current.Status -ne 200) { throw "Cannot read capacity '$($target.Name)' (HTTP $($current.Status)): $(Get-ErrorText $current)" }
+    if ($current.Body.properties.state -eq $wanted) { Write-Note "Capacity '$($target.Name)' is already $wanted."; return }
+    $uri = "$ArmBase/subscriptions/$($Cfg.SubscriptionId)/resourceGroups/$($target.ResourceGroup)/providers/Microsoft.Fabric/capacities/$($target.Name)/$($Verb)?api-version=$CapacityApi"
+    $r = Invoke-Api $uri $ArmScope 'POST'
+    if ($r.Status -notin 200, 202) { throw "Could not $Verb capacity '$($target.Name)' (HTTP $($r.Status)): $(Get-ErrorText $r)" }
+    $deadline = (Get-Date).AddMinutes(10)
+    do {
+        Start-Sleep -Seconds 10
+        $state = (Get-ArmCapacity $target).Body.properties.state
+        Write-Note "Capacity '$($target.Name)' is $state"
+    } while ($state -ne $wanted -and (Get-Date) -lt $deadline)
+    if ($state -ne $wanted) { throw "Capacity '$($target.Name)' did not reach $wanted within 10 minutes (last state: $state)." }
+}
+
+function Initialize-FabricWorkspace {
+    $name = $Lock.fabric.workspaceName
+    if (-not $script:FabricCapacityId) { throw "The Fabric capacity '$($Cfg.FabricCapacity)' was not resolved. Run -Action Check and fix any FAIL rows." }
+    $workspaces = @()
+    $uri = "$FabricBase/workspaces"
+    for ($page = 0; $uri -and $page -lt 50; $page++) {
+        $r = Invoke-Api $uri $FabricScope
+        if ($r.Status -ne 200) { throw "Cannot list Fabric workspaces (HTTP $($r.Status)): $(Get-ErrorText $r)" }
+        $workspaces += @($r.Body.value)
+        $uri = if ($r.Body.PSObject.Properties['continuationUri'] -and $r.Body.continuationUri) { $r.Body.continuationUri } else { $null }
+    }
+    $existing = @($workspaces | Where-Object { $_.displayName -eq $name })
+    if ($existing.Count -gt 0) {
+        $workspace = $existing[0]
+        if ($workspace.PSObject.Properties['capacityId'] -and $workspace.capacityId -and $workspace.capacityId -ne $script:FabricCapacityId) {
+            throw "A Fabric workspace named '$name' already exists on a different capacity. Rename or delete it, or set deployment.fabric to create."
+        }
+        Write-Note "reusing the Fabric workspace '$name'"
+        return $workspace.id
+    }
+    $created = Invoke-Api "$FabricBase/workspaces" $FabricScope 'POST' @{ displayName = $name; capacityId = $script:FabricCapacityId }
+    if ($created.Status -notin 200, 201) { throw "Could not create the Fabric workspace '$name' on capacity '$($Cfg.FabricCapacity)' (HTTP $($created.Status)): $(Get-ErrorText $created)" }
+    Write-Note "created the Fabric workspace '$name' on capacity '$($Cfg.FabricCapacity)'"
+    $created.Body.id
+}
+
+# ----------------------------------------------------------------------------------------------
+# Preflight checks
+# ----------------------------------------------------------------------------------------------
+function Test-Tools {
+    $first = { param($cmd, $argList) ((& $cmd @argList 2>&1) | Select-Object -First 1).ToString().Trim() }
+    foreach ($tool in @(@('git', '--version'), @('uv', '--version'), @('azd', 'version'))) {
+        if (Get-Command $tool[0] -ErrorAction SilentlyContinue) {
+            Add-Result 'Tools' $tool[0] 'PASS' (& $first $tool[0] @($tool[1]))
+        } else {
+            Add-Result 'Tools' $tool[0] 'FAIL' 'not found on PATH' "Install $($tool[0]) and reopen the shell."
+        }
+    }
+    Add-Result 'Tools' 'pwsh' 'PASS' "PowerShell $($PSVersionTable.PSVersion)"
+    Add-Result 'Tools' 'python request' 'INFO' "uv will use '$(Resolve-PythonRequest)' for the sample environments"
+    try {
+        $installed = (& azd extension list --installed --output json 2>$null | Out-String | ConvertFrom-Json).id
+        foreach ($id in 'azure.ai.agents', 'azure.ai.connections') {
+            if ($installed -contains $id) { Add-Result 'Tools' "azd extension $id" 'PASS' 'installed' }
+            else { Add-Result 'Tools' "azd extension $id" 'FAIL' 'not installed' "azd extension install $id" }
+        }
+    } catch {
+        Add-Result 'Tools' 'azd extensions' 'WARN' 'could not list azd extensions' 'azd extension list --installed'
+    }
+}
+
+function Test-Identity {
+    try {
+        $id = Get-Identity
+        Add-Result 'Identity' 'azd tenant' 'PASS' "azd is signed in to the target tenant as $($id.Upn) ($($id.Type))"
+    } catch {
+        Add-Result 'Identity' 'azd tenant' 'FAIL' ($_.Exception.Message.Split("`n")[0]) 'azd auth login --tenant-id <tenant id from your identifiers file>'
+        return $false
+    }
+    $ambient = & az account show --query tenantId -o tsv 2>$null
+    if ($LASTEXITCODE -eq 0 -and $ambient -and $ambient.Trim() -ne $Cfg.TenantId) {
+        Add-Result 'Identity' 'az CLI (informational)' 'INFO' 'the ambient az login points at a different tenant; this script never uses it'
+    }
+    $true
+}
+
+function Test-Subscription {
+    $r = Invoke-Api "$ArmBase/subscriptions/$($Cfg.SubscriptionId)?api-version=2022-12-01" $ArmScope
+    if ($r.Status -ne 200) {
+        Add-Result 'Subscription' 'access' 'FAIL' "HTTP $($r.Status): $(Get-ErrorText $r)" 'Check tenant.subscriptionId and that the signed-in account can see it.'
+        return $false
+    }
+    $ok = $r.Body.state -eq 'Enabled' -and $r.Body.tenantId -eq $Cfg.TenantId
+    Add-Result 'Subscription' 'state and tenant' $(if ($ok) { 'PASS' } else { 'FAIL' }) "$($r.Body.displayName): state $($r.Body.state), tenant match: $($r.Body.tenantId -eq $Cfg.TenantId)" 'Use a subscription that is Enabled and belongs to the target tenant.'
+
+    $oid = (Get-Identity).ObjectId
+    $roles = Invoke-Api "$ArmBase/subscriptions/$($Cfg.SubscriptionId)/providers/Microsoft.Authorization/roleAssignments?api-version=2022-04-01&`$filter=assignedTo('$oid')" $ArmScope
+    if ($roles.Status -eq 200) {
+        $known = @{
+            '8e3af657-a8ff-443c-a75c-2fe8c4bcb635' = 'Owner'; 'b24988ac-6180-42a0-ab88-20f7382dd24c' = 'Contributor'
+            '18d7d88d-d35e-4fb5-a5c3-7773c20a72d9' = 'User Access Administrator'; 'f58310d9-a9f6-439a-9e8d-f62e7b41a168' = 'Role Based Access Control Administrator'
+        }
+        $mine = @($roles.Body.value | ForEach-Object { $known[($_.properties.roleDefinitionId -split '/')[-1]] } | Where-Object { $_ } | Sort-Object -Unique)
+        $enough = ($mine -contains 'Owner') -or (($mine -contains 'Contributor') -and ($mine -contains 'User Access Administrator' -or $mine -contains 'Role Based Access Control Administrator'))
+        Add-Result 'Subscription' 'roles' $(if ($enough) { 'PASS' } else { 'WARN' }) "built-in roles found: $($mine -join ', ')" 'Provisioning creates role assignments, so Owner (or Contributor plus User Access Administrator) is required.'
+    } else {
+        Add-Result 'Subscription' 'roles' 'WARN' "could not read role assignments (HTTP $($roles.Status))" 'Confirm you are Owner, or Contributor plus User Access Administrator, on the subscription.'
+    }
+    $true
+}
+
+function Test-Providers {
+    $r = Invoke-Api "$ArmBase/subscriptions/$($Cfg.SubscriptionId)/providers?api-version=2021-04-01" $ArmScope
+    if ($r.Status -ne 200) { Add-Result 'Subscription' 'resource providers' 'WARN' "HTTP $($r.Status)"; return }
+    $needed = @('Microsoft.CognitiveServices', 'Microsoft.Search', 'Microsoft.Storage', 'Microsoft.OperationalInsights', 'Microsoft.Insights')
+    if ($Cfg.FabricMode -ne 'none') { $needed += 'Microsoft.Fabric' }
+    foreach ($ns in $needed) {
+        $p = $r.Body.value | Where-Object { $_.namespace -eq $ns }
+        $state = if ($p) { $p.registrationState } else { 'Unknown' }
+        if ($state -eq 'Registered') { Add-Result 'Providers' $ns 'PASS' 'Registered' }
+        else { Add-Result 'Providers' $ns 'WARN' $state "az provider register --namespace $ns (ARM also registers it on first use if your role allows)." }
+    }
+}
+
+function Test-Quota {
+    $r = Invoke-Api "$ArmBase/subscriptions/$($Cfg.SubscriptionId)/providers/Microsoft.CognitiveServices/locations/$($Cfg.Location)/usages?api-version=2024-10-01" $ArmScope
+    if ($r.Status -ne 200) { Add-Result 'Quota' 'model usage' 'WARN' "HTTP $($r.Status): $(Get-ErrorText $r)" 'Check quota in the Foundry portal.'; return }
+    foreach ($model in $Lock.models) {
+        $u = $r.Body.value | Where-Object { $_.name.value -eq $model.usageName }
+        if (-not $u) {
+            Add-Result 'Quota' $model.usageName 'FAIL' "not offered in $($Cfg.Location)" "Choose a region that offers it (deployment.location) or request access."
+            continue
+        }
+        $free = [double]$u.limit - [double]$u.currentValue
+        Add-Result 'Quota' $model.usageName $(if ($free -ge $model.capacity) { 'PASS' } else { 'FAIL' }) "$free free of $($u.limit) in $($Cfg.Location); the template needs $($model.capacity)" 'Request quota or pick another region (deployment.location).'
+    }
+}
+
+function Test-Fabric {
+    if ($Cfg.FabricMode -eq 'none') { Add-Result 'Fabric' 'mode' 'INFO' 'Fabric is skipped; the Fabric IQ lane will not be deployed'; return }
+    $r = Invoke-Api "$FabricBase/capacities" $FabricScope
+    if ($r.Status -ne 200) {
+        Add-Result 'Fabric' 'API access' 'FAIL' "HTTP $($r.Status): $(Get-ErrorText $r)" 'Confirm the account has a Fabric or Power BI license and that Fabric APIs are enabled for it.'
+        return
+    }
+    Add-Result 'Fabric' 'API access' 'PASS' "$(@($r.Body.value).Count) capacity(ies) visible to this account"
+    if ($Cfg.FabricMode -eq 'create') {
+        Add-Result 'Fabric' 'capacity' 'INFO' 'an F2 capacity will be created by the template; billing starts when it is created'
+        return
+    }
+    $cap = @($r.Body.value) | Where-Object { $_.displayName -eq $Cfg.FabricCapacity }
+    if (-not $cap) {
+        Add-Result 'Fabric' 'capacity' 'FAIL' "'$($Cfg.FabricCapacity)' is not visible to this account" 'Use a capacity you administer, or set deployment.fabric to create.'
+        return
+    }
+    $script:FabricCapacityId = $cap.id
+    $arm = Get-ArmCapacity @{ Name = $Cfg.FabricCapacity; ResourceGroup = $Cfg.FabricCapacityRg }
+    $state = if ($arm.Status -eq 200) { $arm.Body.properties.state } else { "unreadable (HTTP $($arm.Status))" }
+    Add-Result 'Fabric' 'capacity' 'PASS' "'$($cap.displayName)' $($cap.sku) in $($cap.region), state: $state" ''
+    if ($state -ne 'Active') { Add-Result 'Fabric' 'capacity state' 'INFO' "capacity is $state; Deploy and Resume will start it, Pause will stop it again" }
+}
+
+function Test-WorkIqReadiness {
+    $areaName = 'Work IQ (optional)'
+    $probe = {
+        param([string]$Name, [scriptblock]$Body)
+        try { & $Body } catch { Add-Result $areaName $Name 'INFO' "could not be checked: $($_.Exception.Message.Split("`n")[0])" }
+    }
+    & $probe 'Work IQ enabled in tenant' {
+        $sp = Invoke-Api "$GraphBase/servicePrincipals(appId='$($Lock.workIq.applicationId)')?`$select=displayName" $GraphScope
+        if ($sp.Status -eq 200) { Add-Result $areaName 'Work IQ enabled in tenant' 'INFO' "service principal present ($($sp.Body.displayName))" }
+        else { Add-Result $areaName 'Work IQ enabled in tenant' 'INFO' "service principal not found (HTTP $($sp.Status)); a Global Administrator must enable Work IQ" }
+    }
+    & $probe 'Microsoft 365 Copilot license' {
+        $lic = Invoke-Api "$GraphBase/me/licenseDetails?`$select=skuPartNumber" $GraphScope
+        if ($lic.Status -eq 200) {
+            $copilot = @($lic.Body.value | Where-Object { $_.skuPartNumber -match 'COPILOT' })
+            Add-Result $areaName 'Microsoft 365 Copilot license' 'INFO' $(if ($copilot) { 'assigned' } else { 'not assigned to this account (needed to run the Work IQ lane live)' })
+        } else { Add-Result $areaName 'Microsoft 365 Copilot license' 'INFO' "could not be read (HTTP $($lic.Status))" }
+    }
+    & $probe 'Entra roles' {
+        $roles = Invoke-Api "$GraphBase/me/transitiveMemberOf/microsoft.graph.directoryRole?`$select=displayName" $GraphScope
+        if ($roles.Status -eq 200) {
+            $names = @($roles.Body.value.displayName)
+            Add-Result $areaName 'Entra roles' 'INFO' $(if ($names) { $names -join ', ' } else { 'none (the one-time Work IQ app setup needs a Global Administrator)' })
+        } else { Add-Result $areaName 'Entra roles' 'INFO' "could not be read (HTTP $($roles.Status))" }
+    }
+    $dotenv = Read-DotEnv (Join-Path $DeepDive '.env')
+    Add-Result 'Web IQ (optional)' 'WEB_IQ_KEY' 'INFO' $(if ($dotenv.Contains('WEB_IQ_KEY') -and $dotenv['WEB_IQ_KEY']) { 'present in the sample .env' } else { 'not set (Web IQ needs a key from the Web IQ preview portal)' })
+}
+
+function Invoke-Check {
+    $script:Results.Clear()
+    Write-Step 'Preflight'
+    Test-Tools
+    if (Test-Identity) {
+        if (Test-Subscription) {
+            Test-Providers
+            Test-Quota
+            Test-Fabric
+        }
+        Test-WorkIqReadiness
+    }
+    Show-Results
+    -not ($script:Results | Where-Object Status -eq 'FAIL')
+}
+
+# ----------------------------------------------------------------------------------------------
+# Deploy
+# ----------------------------------------------------------------------------------------------
+function Sync-Source([string]$Name) {
+    $source = $Lock.sources.$Name
+    $dir = Join-Path $Work $Name
+    if (-not (Test-Path (Join-Path $dir '.git'))) {
+        New-Item -ItemType Directory -Force -Path $dir | Out-Null
+        Invoke-Native git @('-C', $dir, 'init', '--quiet') | Out-Null
+        Invoke-Native git @('-C', $dir, 'remote', 'add', 'origin', $source.url) | Out-Null
+    }
+    $head = (& git -C $dir rev-parse HEAD 2>$null)
+    if ($LASTEXITCODE -ne 0 -or "$head".Trim() -ne $source.commit) {
+        Write-Note "fetching $Name at $($source.commit.Substring(0, 10))"
+        Invoke-Native git @('-C', $dir, 'fetch', '--depth', '1', '--quiet', 'origin', $source.commit) | Out-Null
+        Invoke-Native git @('-C', $dir, '-c', 'advice.detachedHead=false', 'checkout', '--quiet', '--force', 'FETCH_HEAD') | Out-Null
+    }
+    $head = (Invoke-Native git @('-C', $dir, 'rev-parse', 'HEAD') | Select-Object -First 1).ToString().Trim()
+    if ($head -ne $source.commit) { throw "$Name is at $head, expected the pinned commit $($source.commit)." }
+    Write-Note "$Name is at the pinned commit $($head.Substring(0, 10))"
+}
+
+function Initialize-UvProject([string]$Dir) {
+    $env:UV_PYTHON = Resolve-PythonRequest
+    Push-Location $Dir
+    try {
+        $locked = & uv sync --locked 2>&1
+        if ($LASTEXITCODE -eq 0) { Write-Note 'Python environment ready (exact upstream lock).'; return }
+        Write-Note 'The upstream lock file does not match your configured package index; re-locking against it (same versions).'
+        $relocked = & uv sync 2>&1
+        if ($LASTEXITCODE -ne 0) { throw "uv sync failed.`n--locked:`n$(($locked | Out-String).Trim())`nre-lock:`n$(($relocked | Out-String).Trim())" }
+        Write-Note 'Python environment ready (re-locked).'
+    } finally { Pop-Location }
+}
+
+function Set-AzdEnvironment {
+    Push-Location $DeepDive
+    try {
+        $existing = @(& azd env list --output json 2>$null | Out-String | ConvertFrom-Json) | Where-Object { $_.Name -eq $Cfg.EnvName }
+        if (-not $existing) {
+            Invoke-Native azd @('env', 'new', $Cfg.EnvName, '--subscription', $Cfg.SubscriptionId, '--location', $Cfg.Location, '--no-prompt') | Out-Null
+            Write-Note "created azd environment '$($Cfg.EnvName)'"
+        } else {
+            $current = Get-AzdValues
+            if ($current['AZURE_SUBSCRIPTION_ID'] -and $current['AZURE_SUBSCRIPTION_ID'] -ne $Cfg.SubscriptionId) {
+                throw "azd environment '$($Cfg.EnvName)' already targets a different subscription. Choose another deployment.environmentName or delete that environment."
+            }
+            Write-Note "reusing azd environment '$($Cfg.EnvName)'"
+        }
+        foreach ($entry in (Get-AzdSettings).GetEnumerator()) {
+            Invoke-Native azd @('env', 'set', '-e', $Cfg.EnvName, $entry.Key, [string]$entry.Value) | Out-Null
+        }
+        Write-Note "$((Get-AzdSettings).Count) settings applied"
+    } finally { Pop-Location }
+}
+
+function Get-AzdSettings([switch]$ForPlan) {
+    $settings = [ordered]@{
+        AZURE_TENANT_ID          = $Cfg.TenantId
+        AZURE_SUBSCRIPTION_ID    = $Cfg.SubscriptionId
+        AZURE_LOCATION           = $Cfg.Location
+        AZURE_RESOURCE_GROUP     = $Cfg.ResourceGroup
+        AZURE_AI_SEARCH_SKU_NAME = $Cfg.SearchSku
+        ENABLE_FABRIC_CAPACITY   = ($Cfg.FabricMode -eq 'create').ToString().ToLower()
+        ENABLE_FABRIC_ITEMS      = ($Cfg.FabricMode -ne 'none').ToString().ToLower()
+    }
+    if ($Cfg.FabricMode -ne 'none') { $settings.FABRIC_TENANT_ID = $Cfg.TenantId }
+    if ($Cfg.FabricMode -eq 'create') { $settings.FABRIC_ADMIN_UPN = if ($ForPlan) { '<signed-in user>' } else { (Get-Identity).Upn } }
+    if ($Cfg.FabricMode -eq 'existing') { $settings.FABRIC_WORKSPACE_ID = if ($script:FabricWorkspaceId) { $script:FabricWorkspaceId } else { '<resolved during Deploy>' } }
+    $settings
+}
+
+function Invoke-IqSeriesSeed($Values) {
+    $seedDir = Join-Path $IqSeries 'infra/scripts'
+    $env:SEARCH_ENDPOINT = $Values['AZURE_AI_SEARCH_SERVICE_ENDPOINT']
+    $env:AOAI_ENDPOINT = $Values['AZURE_OPENAI_ENDPOINT']
+    $env:EMBEDDING_MODEL = 'text-embedding-3-large'
+    $env:EMBEDDING_DEPLOYMENT = $Values['AZURE_OPENAI_EMBEDDING_DEPLOYMENT']
+    $env:GPT_MODEL = $Values['AZURE_OPENAI_CHATGPT_MODEL_NAME']
+    $env:GPT_DEPLOYMENT = $Values['AZURE_OPENAI_CHATGPT_DEPLOYMENT']
+    $env:AZURE_TENANT_ID = $Cfg.TenantId
+    $env:AZURE_TOKEN_CREDENTIALS = 'AzureDeveloperCliCredential'
+    $env:UV_PYTHON = Resolve-PythonRequest
+    try {
+        Push-Location $IqSeries
+        & uv run --no-project --isolated --with-requirements (Join-Path $seedDir 'requirements.txt') python (Join-Path $seedDir 'seed_data.py')
+        if ($LASTEXITCODE -ne 0) { throw "The IQ Series seeder failed (exit $LASTEXITCODE). Fix the error above and re-run -Action Deploy; seeding is idempotent." }
+    } finally {
+        Pop-Location
+        'SEARCH_ENDPOINT', 'AOAI_ENDPOINT', 'EMBEDDING_MODEL', 'EMBEDDING_DEPLOYMENT', 'GPT_MODEL', 'GPT_DEPLOYMENT', 'AZURE_TOKEN_CREDENTIALS' | ForEach-Object { Remove-Item "Env:$_" -ErrorAction SilentlyContinue }
+    }
+}
+
+function Write-CookbookSettings($Values) {
+    $lines = @(
+        "SEARCH_ENDPOINT=$($Values['AZURE_AI_SEARCH_SERVICE_ENDPOINT'])"
+        "AOAI_ENDPOINT=$($Values['AZURE_OPENAI_ENDPOINT'])"
+        'AOAI_EMBEDDING_MODEL=text-embedding-3-large'
+        "AOAI_EMBEDDING_DEPLOYMENT=$($Values['AZURE_OPENAI_EMBEDDING_DEPLOYMENT'])"
+        "AOAI_GPT_MODEL=$($Values['AZURE_OPENAI_CHATGPT_MODEL_NAME'])"
+        "AOAI_GPT_DEPLOYMENT=$($Values['AZURE_OPENAI_CHATGPT_DEPLOYMENT'])"
+        "FOUNDRY_PROJECT_ENDPOINT=$($Values['FOUNDRY_PROJECT_ENDPOINT'])"
+        "FOUNDRY_MODEL_DEPLOYMENT_NAME=$($Values['AZURE_AI_MODEL_DEPLOYMENT_NAME'])"
+        "FOUNDRY_PROJECT_RESOURCE_ID=$($Values['AZURE_AI_PROJECT_ID'])"
+        'AZURE_AI_SEARCH_CONNECTION_NAME=azure-ai-search-connection'
+    )
+    $written = 0
+    foreach ($cookbook in Get-ChildItem (Join-Path $IqSeries 'Foundry-IQ') -Directory -ErrorAction SilentlyContinue) {
+        $target = Join-Path $cookbook.FullName 'cookbook'
+        if (Test-Path $target) { Set-Content -Path (Join-Path $target '.env') -Value $lines -Encoding utf8NoBOM; $written++ }
+    }
+    Write-Note "cookbook settings written for $written Foundry IQ episode(s) (episode 2 also needs a Blob connection of your own)"
+}
+
+function Update-IdsFile($Values, $DotEnv) {
+    $ids = Get-Content -Raw $IdsFile | ConvertFrom-Json -AsHashtable
+    $set = {
+        param($path, $value)
+        if ($null -eq $value -or $value -eq '') { return }
+        $node = $ids
+        $parts = $path.Split('.')
+        foreach ($p in $parts[0..($parts.Count - 2)]) {
+            if (-not ($node.Contains($p) -and $node[$p] -is [System.Collections.IDictionary])) { $node[$p] = [ordered]@{} }
+            $node = $node[$p]
+        }
+        $node[$parts[-1]] = $value
+    }
+    & $set 'foundryIq.projectEndpoint' $Values['FOUNDRY_PROJECT_ENDPOINT']
+    & $set 'foundryIq.searchServiceName' $Values['AZURE_AI_SEARCH_SERVICE_NAME']
+    & $set 'foundryIq.knowledgeBaseName' $Lock.knowledgeBases.hr
+    if ($Cfg.SeedIqSeries) { & $set 'foundryIq.iqSeriesKnowledgeBaseName' $Lock.knowledgeBases.nasa }
+    if ($Cfg.FabricMode -ne 'none') {
+        $target = Get-CapacityTarget
+        if ($target) { & $set 'fabricIq.capacityName' $target.Name }
+        & $set 'fabricIq.workspaceId' $DotEnv['FABRIC_WORKSPACE_ID']
+        & $set 'fabricIq.ontologyId' $DotEnv['FABRIC_ONTOLOGY_ID']
+        & $set 'fabricIq.ontologyMcpUrl' $DotEnv['FABRIC_ONTOLOGY_MCP_URL']
+    }
+    $ids | ConvertTo-Json -Depth 20 | Set-Content -Path $IdsFile -Encoding utf8NoBOM
+    Write-Note "recorded outputs in $(Split-Path -Leaf $IdsFile)"
+}
+
+function Get-MissingFabricSettings {
+    if ($Cfg.FabricMode -eq 'none') { return @() }
+    $dotenv = Read-DotEnv (Join-Path $DeepDive '.env')
+    @($Lock.fabric.requiredSettings | Where-Object { -not $dotenv[$_] })
+}
+
+# The sample's post-provision hook carries on after a failed script and only prints its traceback, so read the failed scripts
+# from the output. A failure caused by the ontology tenant setting is final, and so is a toolbox update that Foundry rejects
+# with "Project not found" (it cleared only about half an hour after the project was created, so retrying inside the run is
+# wasted time). Anything else is worth another pass because every step is idempotent.
+function Get-FailedHookScript([string[]]$Lines) {
+    $failed = [System.Collections.Generic.List[object]]::new()
+    for ($i = 0; $i -lt $Lines.Count; $i++) {
+        if ($Lines[$i] -notmatch '^Traceback \(most recent call last\):') { continue }
+        $j = $i + 1
+        $script = ''
+        while ($j -lt $Lines.Count -and $Lines[$j] -match '^\s') {
+            if (-not $script -and $Lines[$j] -match 'infra[\\/]([\w\-]+\.py)') { $script = $Matches[1] }
+            $j++
+        }
+        if ($script) {
+            # The exception line plus its own Code:/Message: lines, never the next script's output.
+            $detail = ''
+            if ($j -lt $Lines.Count) {
+                $detail = $Lines[$j]
+                for ($k = $j + 1; $k -lt [Math]::Min($j + 3, $Lines.Count) -and $Lines[$k] -match '^(Code|Message):'; $k++) { $detail += ' ' + $Lines[$k] }
+            }
+            $kind = ''
+            if ($detail -match 'FeatureNotAvailable|The feature is not available|FABRIC_ONTOLOGY_ID is required') { $kind = 'tenant' }
+            elseif ($script -eq 'create-toolbox-foundryiq.py' -and $detail -match 'Project not found') { $kind = 'toolbox' }
+            $failed.Add([pscustomobject]@{ Script = $script; Kind = $kind; Final = [bool]$kind })
+        }
+        $i = [Math]::Max($i, $j - 1)
+    }
+    $failed.ToArray()
+}
+
+# Decide what to do after one provisioning pass: stop (done, final, or no progress) or run another pass.
+function Get-PassVerdict([string[]]$Lines, [string[]]$Missing, [string]$Previous) {
+    $found = @(Get-FailedHookScript $Lines)
+    $retry = @($found | Where-Object { -not $_.Final } | ForEach-Object { $_.Script } | Sort-Object -Unique)
+    $blocked = @($found | Where-Object { $_.Kind -eq 'toolbox' } | ForEach-Object { $_.Script } | Sort-Object -Unique)
+    $signature = (@($Missing) + $retry) -join ','
+    if ($Missing.Count -eq 0 -and $retry.Count -eq 0) { return [pscustomobject]@{ Done = $true; Reason = ''; Retry = @(); Blocked = $blocked; Signature = $signature } }
+    if ($retry.Count -eq 0 -and (($Lines -join "`n") -match 'FeatureNotAvailable|The feature is not available')) {
+        return [pscustomobject]@{ Done = $true; Reason = 'FeatureNotAvailable'; Retry = @(); Blocked = $blocked; Signature = $signature }
+    }
+    if ($signature -eq $Previous) { return [pscustomobject]@{ Done = $true; Reason = 'NoProgress'; Retry = $retry; Blocked = $blocked; Signature = $signature } }
+    [pscustomobject]@{ Done = $false; Reason = ''; Retry = $retry; Blocked = $blocked; Signature = $signature }
+}
+
+function Invoke-Provision {
+    $env:UV_PYTHON = Resolve-PythonRequest
+    $env:PYTHONUTF8 = '1'
+    $env:AZD_SKIP_UPDATE_CHECK = 'true'
+    $passes = 4
+    $previous = ''
+    $unfinished = @()
+    Push-Location $DeepDive
+    try {
+        for ($pass = 1; $pass -le $passes; $pass++) {
+            if ($pass -gt 1) {
+                Write-Host "`nNot everything finished (unfinished: $($unfinished -join ', ')). Retrying the sample's idempotent steps (pass $pass of $passes)." -ForegroundColor Yellow
+                Write-Note 'A step can fail right after it creates its item, or before a new Foundry project is visible; the next pass continues from what exists.'
+            }
+            $captured = [System.Collections.Generic.List[string]]::new()
+            & azd provision -e $Cfg.EnvName --no-prompt 2>&1 | ForEach-Object { $captured.Add("$_"); Write-Host $_ }
+            if ($LASTEXITCODE -ne 0) { throw "azd provision failed (exit $LASTEXITCODE). Fix the error above and re-run -Action Deploy; every step is idempotent." }
+            # A clean exit proves nothing, because the hook carries on after a failed script: read its failures and check the Fabric identifiers.
+            $missing = @(Get-MissingFabricSettings)
+            $verdict = Get-PassVerdict $captured.ToArray() $missing $previous
+            $result = [pscustomobject]@{ Missing = $missing; Failed = @($verdict.Retry); Blocked = @($verdict.Blocked); Reason = $verdict.Reason }
+            if ($verdict.Done) { return $result }
+            $previous = $verdict.Signature
+            $unfinished = @($missing) + @($verdict.Retry)
+        }
+        $result.Reason = 'Exhausted'
+        return $result
+    } finally { Pop-Location }
+}
+
+function Write-DeployWarning($Result) {
+    if ($Result.Missing.Count -gt 0) {
+        Write-Host "`nFabric IQ is only partly deployed. Missing identifiers: $($Result.Missing -join ', ')" -ForegroundColor Yellow
+        switch ($Result.Reason) {
+            'FeatureNotAvailable' {
+                Write-Host '  Microsoft Fabric refused to create an item with "FeatureNotAvailable", which Fabric marks as not retriable.' -ForegroundColor Yellow
+                Write-Host '  The ontology is a preview feature that a Fabric administrator must switch on: Fabric admin portal > Tenant settings >' -ForegroundColor Yellow
+                Write-Host '  "Users can create ontology (preview) items" (also "Users can create Fabric items" and, for the data agent,' -ForegroundColor Yellow
+                Write-Host '  "Users can use Copilot and other features powered by Azure OpenAI"). Then re-run -Action Deploy:' -ForegroundColor Yellow
+                Write-Host '  it continues from the lakehouse and tables that already exist.' -ForegroundColor Yellow
+            }
+            'NoProgress' { Write-Host '  Two passes in a row created nothing new. Read the Fabric step output above, then re-run -Action Deploy.' -ForegroundColor Yellow }
+            default { Write-Host '  Four passes did not complete the Fabric items. Read the Fabric step output above, then re-run -Action Deploy.' -ForegroundColor Yellow }
+        }
+    }
+    if ($Result.Failed.Count -gt 0) {
+        Write-Host "`nThese steps of the sample's post-provision hook still failed after the last pass: $($Result.Failed -join ', ')." -ForegroundColor Yellow
+        Write-Host '  Read the traceback above them, fix the cause, then re-run -Action Deploy: every step is idempotent.' -ForegroundColor Yellow
+    }
+    if ($Result.Blocked.Count -gt 0) {
+        Write-Host "`nThe sample's toolbox step failed: Foundry answered 404 `"Project not found`" when it set the toolbox's default version." -ForegroundColor Yellow
+        Write-Host '  The project exists and the toolbox version was created, and only the update is rejected. On a redeploy after a teardown this lasted about' -ForegroundColor Yellow
+        Write-Host '  half an hour after the project was created, and retrying inside the same run did not help. Only hosted agents use the toolbox and this' -ForegroundColor Yellow
+        Write-Host '  pattern does not deploy them, so the demo is unaffected. Re-run -Action Deploy later: it sets the default version once Foundry accepts it.' -ForegroundColor Yellow
+    }
+}
+
+function Invoke-Deploy {
+    $started = Get-Date
+    Write-Step '1/8 Preflight'
+    if (-not (Invoke-Check)) { throw 'Preflight failed. Fix the FAIL rows above, then re-run -Action Deploy.' }
+
+    Write-Step '2/8 Fetch the pinned sample sources'
+    Sync-Source 'iqdeepdive'
+    if ($Cfg.SeedIqSeries) { Sync-Source 'iq-series' }
+
+    Write-Step '3/8 Prepare the Python environment'
+    Initialize-UvProject $DeepDive
+
+    $null = Get-Identity
+    if ($Cfg.FabricMode -eq 'existing') {
+        Write-Step '4/8 Make sure the Fabric capacity is running and has a workspace'
+        Set-CapacityState 'resume'
+        $script:FabricWorkspaceId = Initialize-FabricWorkspace
+        # Microsoft's template writes empty FABRIC_CAPACITY_ID and FABRIC_TENANT_ID values back into the azd
+        # environment when it does not create a capacity, so hand the sample a workspace and a tenant through its .env.
+        Merge-DotEnv (Join-Path $DeepDive '.env') ([ordered]@{ FABRIC_TENANT_ID = $Cfg.TenantId; FABRIC_WORKSPACE_ID = $script:FabricWorkspaceId })
+    } else {
+        Write-Step '4/8 Fabric capacity'
+        Write-Note $(if ($Cfg.FabricMode -eq 'create') { 'the template creates the capacity during provisioning' } else { 'skipped' })
+    }
+
+    Write-Step '5/8 Configure the azd environment'
+    Set-AzdEnvironment
+
+    Write-Step '6/8 Provision (Azure resources, knowledge bases and Fabric items). This is the long step.'
+    $provision = Invoke-Provision
+
+    $values = Get-AzdValues
+    if ($Cfg.SeedIqSeries) {
+        Write-Step '7/8 Seed the IQ Series sample (NASA Earth at Night knowledge base) and write cookbook settings'
+        Invoke-IqSeriesSeed $values
+        Write-CookbookSettings $values
+    } else {
+        Write-Step '7/8 IQ Series seeding skipped'
+    }
+
+    Write-Step '8/8 Record outputs'
+    Update-IdsFile $values (Read-DotEnv (Join-Path $DeepDive '.env'))
+
+    $withWarnings = $provision.Missing.Count -gt 0 -or $provision.Failed.Count -gt 0 -or $provision.Blocked.Count -gt 0
+    Write-Host ("`nDeployed in {0:n0} minutes{1}." -f ((Get-Date) - $started).TotalMinutes, $(if ($withWarnings) { ' with warnings' } else { '' })) -ForegroundColor $(if ($withWarnings) { 'Yellow' } else { 'Green' })
+    Write-Host "  Foundry project : $($values['FOUNDRY_PROJECT_ENDPOINT'])"
+    Write-Host "  Search service  : $($values['AZURE_AI_SEARCH_SERVICE_ENDPOINT'])"
+    Write-Host "  Settings        : $(Join-Path $DeepDive '.env')"
+    if ($withWarnings) { Write-DeployWarning $provision }
+    if ($Cfg.FabricMode -ne 'none') { Write-Host 'The Fabric capacity is running and billing. Run -Action Pause when you are finished.' -ForegroundColor Yellow }
+    Write-Host 'Next: ./scripts/live/live-demo.ps1 -Action Test'
+    if ($withWarnings) { exit 2 }
+}
+
+# ----------------------------------------------------------------------------------------------
+# Test, Teardown, Plan
+# ----------------------------------------------------------------------------------------------
+function Invoke-Test {
+    $python = Get-VenvPython $DeepDive
+    if (-not (Test-Path $python)) { throw 'The sample environment is missing. Run -Action Deploy first.' }
+    $null = Get-Identity
+    if ($Cfg.FabricMode -ne 'none' -and $Only -ne 'foundry') {
+        $target = Get-CapacityTarget
+        if ($target) {
+            $state = (Get-ArmCapacity $target).Body.properties.state
+            Write-Note "Fabric capacity '$($target.Name)' is $state"
+            if ($state -ne 'Active') { Write-Host 'The Fabric capacity is not running, so the Fabric IQ checks will be skipped. Run -Action Resume to include them.' -ForegroundColor Yellow }
+        }
+    }
+    New-Item -ItemType Directory -Force -Path $Work | Out-Null
+    $report = Join-Path $Work 'smoke-test-report.json'
+    $env:PYTHONUTF8 = '1'
+    & $python (Join-Path $PSScriptRoot 'smoke_test.py') --env-file (Join-Path $DeepDive '.env') --only $Only --json-out $report
+    if ($LASTEXITCODE -ne 0) { throw "The live smoke test reported failures (exit $LASTEXITCODE). Report: $report" }
+    Write-Host "`nSmoke test report: $report" -ForegroundColor Green
+}
+
+function Invoke-Teardown {
+    if (-not (Test-Path $DeepDive)) { throw 'Nothing to tear down: the sample sources have not been fetched.' }
+    $null = Get-Identity
+    Write-Host "This permanently deletes everything in azd environment '$($Cfg.EnvName)': resource group '$($Cfg.ResourceGroup)' (purged) and the Fabric workspace the sample created." -ForegroundColor Yellow
+    if (-not $Force) {
+        $answer = Read-Host "Type the environment name '$($Cfg.EnvName)' to continue"
+        if ($answer -ne $Cfg.EnvName) { throw 'Cancelled.' }
+    }
+
+    $dotenv = Read-DotEnv (Join-Path $DeepDive '.env')
+    if ($Cfg.FabricMode -ne 'none' -and $dotenv['FABRIC_WORKSPACE_ID']) {
+        Write-Step 'Delete the Fabric workspace created by the sample'
+        $ws = Invoke-Api "$FabricBase/workspaces/$($dotenv['FABRIC_WORKSPACE_ID'])" $FabricScope
+        $expected = if ($dotenv['FABRIC_WORKSPACE_NAME']) { $dotenv['FABRIC_WORKSPACE_NAME'] } else { $Lock.fabric.workspaceName }
+        if ($ws.Status -eq 200 -and $ws.Body.displayName -eq $expected) {
+            $del = Invoke-Api "$FabricBase/workspaces/$($dotenv['FABRIC_WORKSPACE_ID'])" $FabricScope 'DELETE'
+            Write-Note "workspace '$expected' delete returned HTTP $($del.Status)"
+        } elseif ($ws.Status -eq 404) {
+            Write-Note 'workspace already deleted'
+        } else {
+            Write-Host "Skipped: workspace $(Hide-Id $dotenv['FABRIC_WORKSPACE_ID']) is not named '$expected' (HTTP $($ws.Status)); delete it in the Fabric portal if it is yours." -ForegroundColor Yellow
+        }
+    }
+
+    Write-Step 'Delete the Azure resources (azd down --purge)'
+    $env:AZD_SKIP_UPDATE_CHECK = 'true'
+    Push-Location $DeepDive
+    try {
+        & azd down -e $Cfg.EnvName --force --purge --no-prompt
+        if ($LASTEXITCODE -ne 0) { throw "azd down failed (exit $LASTEXITCODE)." }
+    } finally { Pop-Location }
+
+    if ($Cfg.FabricMode -eq 'existing') {
+        Write-Step 'Suspend the existing Fabric capacity'
+        Set-CapacityState 'suspend'
+    }
+    Write-Host "`nTeardown complete. Local files under .upstream and the azd environment folder remain; delete .upstream to reclaim disk space." -ForegroundColor Green
+}
+
+function Show-Plan {
+    $values = Get-AzdSettings -ForPlan
+    Write-Host 'Microsoft IQ showcase: live demo plan (no network calls were made)' -ForegroundColor Cyan
+    Write-Host ''
+    Write-Host '  Target'
+    Write-Host "    tenant           $(Hide-Id $Cfg.TenantId)"
+    Write-Host "    subscription     $(Hide-Id $Cfg.SubscriptionId)"
+    Write-Host "    location         $($Cfg.Location)"
+    Write-Host "    resource group   $($Cfg.ResourceGroup)"
+    Write-Host "    azd environment  $($Cfg.EnvName)"
+    Write-Host '  Sources (pinned)'
+    foreach ($name in $Lock.sources.PSObject.Properties.Name) {
+        Write-Host ("    {0,-12} {1}  {2}" -f $name, $Lock.sources.$name.commit.Substring(0, 10), $Lock.sources.$name.url)
+    }
+    Write-Host '  azd settings that Deploy applies'
+    foreach ($entry in $values.GetEnumerator()) { Write-Host ("    {0,-26} {1}" -f $entry.Key, (Hide-Id ([string]$entry.Value))) }
+    Write-Host '  Options'
+    Write-Host "    Search SKU       $($Cfg.SearchSku)"
+    Write-Host "    Fabric           $($Cfg.FabricMode)$(if ($Cfg.FabricMode -eq 'existing') { " ($($Cfg.FabricCapacity))" })"
+    Write-Host "    IQ Series seed   $($Cfg.SeedIqSeries)"
+    Write-Host "    Python request   $(Resolve-PythonRequest)"
+    Write-Host '  Steps'
+    @('Preflight (read-only)', 'Fetch pinned sources into .upstream', 'Prepare the Python environment (uv)',
+        'Make sure the Fabric capacity is running and has a workspace (Fabric only)', 'Configure the azd environment',
+        'azd provision (Azure resources, knowledge bases, Fabric items)',
+        'Seed the IQ Series sample and write cookbook settings', 'Record outputs in the identifiers file') | ForEach-Object -Begin { $i = 1 } -Process { Write-Host ("    {0}. {1}" -f $i++, $_) }
+}
+
+# ----------------------------------------------------------------------------------------------
+# Entry point
+# ----------------------------------------------------------------------------------------------
+$Cfg = $null
+try {
+    $Cfg = Read-Config
+    switch ($Action) {
+        'Plan'     { Show-Plan }
+        'Check'    { if (-not (Invoke-Check)) { exit 1 } }
+        'Deploy'   { Invoke-Deploy }
+        'Test'     { Invoke-Test }
+        'Pause'    { $null = Get-Identity; Set-CapacityState 'suspend' }
+        'Resume'   { $null = Get-Identity; Set-CapacityState 'resume' }
+        'Teardown' { Invoke-Teardown }
+    }
+} catch {
+    [Console]::Error.WriteLine("ERROR: $($_.Exception.Message)")
+    if ($PSBoundParameters.ContainsKey('Verbose')) { [Console]::Error.WriteLine($_.ScriptStackTrace) }
+    exit 1
+}

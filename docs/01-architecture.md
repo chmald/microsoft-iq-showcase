@@ -13,7 +13,7 @@
 <img src="./assets/icons/agent-365.svg" width="40" alt="Agent 365"/>
 </p>
 
-![Work IQ](./assets/badges/work-iq.svg) ![Fabric IQ](./assets/badges/fabric-iq.svg) ![Foundry IQ](./assets/badges/foundry-iq.svg) ![Web IQ](./assets/badges/web-iq.svg) ![Static only](./assets/badges/static-only.svg)
+![Work IQ](./assets/badges/work-iq.svg) ![Fabric IQ](./assets/badges/fabric-iq.svg) ![Foundry IQ](./assets/badges/foundry-iq.svg) ![Web IQ](./assets/badges/web-iq.svg) ![Partly live-tested](./assets/badges/partly-live-tested.svg)
 
 This page explains what Microsoft IQ is, the four capabilities it brings together, how agents reach them, and the two documented ways to combine them. It is written to be forwarded on its own, so no repository context is needed. Product facts come from public Microsoft Learn pages and Microsoft announcements and were checked on 2026-12-18. Statuses move quickly, so every claim links to its source.
 
@@ -135,15 +135,19 @@ Deep dives: [Work IQ](./06-work-iq.md), [Fabric IQ](./07-fabric-iq.md), [Foundry
 
 | ID | Decision | Rationale |
 |---|---|---|
-| D1 | Ship a docs-first pattern that provisions nothing | The IQs are managed services in different products and tenants, each with first-party quickstarts; the value of this pattern is the shared picture, not another deployment. |
+| D1 | Ship a docs-first pattern whose default path provisions nothing | The IQs are managed services in different products and tenants, each with first-party quickstarts; the value of this pattern is the shared picture. The offline click-through needs no tenant. A live path is optional and is described by D9 to D13. |
 | D2 | Treat Microsoft IQ as four capabilities | The hub, Build and Ignite 2026 posts and the Fabric IQ page agree; one concept page still says three. |
 | D3 | Quote status per access path, with the page date | The same IQ can be generally available on one path and still evolving on another. |
 | D4 | Present two composition patterns | Learn documents both an agent that calls each IQ and a Foundry IQ knowledge base with remote sources. |
-| D5 | Use one synthetic scenario for the story | A single question that needs all four kinds of context makes the differences obvious. |
+| D5 | Use one illustrative scenario for the story, built from Microsoft's public sample data | A single question that needs all four kinds of context makes the differences obvious, and the data describes a fictional retailer, so nothing real is shown. |
 | D6 | One fixed colour per IQ everywhere | Blue Work IQ, teal Fabric IQ, purple Foundry IQ, red Web IQ (external) keep diagrams, badges and the click-through consistent. |
 | D7 | Ship an offline click-through as the default demo | It needs no tenant, no network and no licences, so it can be rehearsed anywhere. |
 | D8 | Keep Fabric rules claims conservative | Ontology rules are natural-language definitions; the ontology "doesn't run the rule against data or execute actions" ([rules](https://learn.microsoft.com/en-us/fabric/iq/ontology/how-to-use-rules)). |
-| D9 | Point to Microsoft's sample data instead of shipping a copy | Microsoft maintains sample data and deployment templates for the IQs, and a copy here would drift. See [13](./13-live-demo-data.md). |
+| D9 | Deploy Microsoft's sample data from pinned commits instead of shipping a copy or a fork | Microsoft maintains the sample data and the deployment templates, so a copy here would drift. Pinning two public repositories to full commit SHAs keeps a deployment reproducible. See [13](./13-live-deployment.md). |
+| D10 | Put both sample repositories into one environment | One Foundry project, one Azure AI Search service with two knowledge bases and one Fabric workspace are enough for all four lanes. Deploying each repository separately would duplicate the Search service, the models and the project, and double the cost. |
+| D11 | The live script trusts the Azure Developer CLI (azd) and nothing else for identity | Both samples authenticate through azd. The Azure CLI keeps one ambient account that changes whenever you sign in elsewhere, so the script requests every token for the target tenant and rejects a token for any other tenant. |
+| D12 | Ship no infrastructure-as-code of our own for the live path | Microsoft's templates are the source of truth. This pattern adds a preflight, a pin, one entry point, a seeding step for the second sample and a smoke test, and nothing that would fork or hide Microsoft's Bicep. |
+| D13 | Test the live data against a file of expected facts | The click-through story, the docs and the live sample data must agree. `expectations.json` states the facts (for example "Tacoma 106") and a test fails if the story or the live answers drift from them. On 2026-12-18 the live lakehouse returned them exactly ([04](./04-testing.md#live-validation)). |
 
 ## Adapting this pattern to another domain
 
@@ -151,7 +155,7 @@ Retargeting the story is a configuration change: edit `samples/click-through/sce
 
 | Block in `scenario.js` | What to change | What stays fixed |
 |---|---|---|
-| `meta` | Title, company, persona, synthetic notice | The idea that all data is labelled synthetic |
+| `meta` | Title, company, persona, data notice | The idea that all data is labelled illustrative |
 | `question` and `plan` | The business question and one sub-question per IQ | Exactly four IQs |
 | `evidence` | Evidence cards, the entity graph, rule, facts and action | The shape of each evidence item and citation ids |
 | `answer` | Summary, cited points and gated actions | Human approval before any action |
@@ -159,7 +163,7 @@ Retargeting the story is a configuration change: edit `samples/click-through/sce
 
 | Example domain | Work IQ | Fabric IQ | Foundry IQ | Web IQ |
 |---|---|---|---|---|
-| New-hire onboarding delays | The hiring thread and the onboarding review | Hire, role, equipment order and start-date entities | Onboarding policy and equipment standards | Public holiday and carrier news |
+| New-hire onboarding delays | The hiring thread and the onboarding review | Hire, role, equipment order and start-date entities | Onboarding policy and equipment standards | Public holiday and shipping-delay news |
 | Appointment no-shows | Scheduling team discussions | Appointment, clinic and patient-cohort entities (de-identified) | Scheduling and reminder policy | Local weather and transit alerts |
 | Loan processing delays | Underwriter and ops conversations | Application, document and queue entities | Lending policy and procedures | Rate news and regulatory notices |
 
@@ -170,7 +174,8 @@ Add domain-specific fields only when a new kind of evidence needs one (for examp
 | Topic | Why |
 |---|---|
 | Pricing numbers | They change; each deep dive links to the current pricing or billing page. |
-| Tenant setup procedures | First-party quickstarts and Microsoft's sample repositories are the source of truth and move quickly; [13](./13-live-demo-data.md) maps them. |
+| Tenant-level settings | Fabric tenant settings, Work IQ enablement and admin consent belong to your administrators. The live script checks what it can and reports the rest, but never changes tenant settings. |
+| Our own deployment templates | See D12: Microsoft's templates are the source of truth, and [13](./13-live-deployment.md) pins and runs them. |
 | Third-party connectors | Ignite 2026 mentions more than 350; this pattern shows the four IQs. |
 | Agent 365 configuration | It is a governance product, referenced here only to place it relative to Microsoft IQ. |
 | Production hardening | Several paths are previews with no SLA. |

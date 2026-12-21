@@ -12,9 +12,9 @@
 <img src="./assets/icons/code.svg" width="40" alt="Custom agents"/>
 </p>
 
-![Work IQ](./assets/badges/work-iq.svg) ![Fabric IQ](./assets/badges/fabric-iq.svg) ![Foundry IQ](./assets/badges/foundry-iq.svg) ![Web IQ](./assets/badges/web-iq.svg) ![Synthetic](./assets/badges/synthetic.svg) ![Static only](./assets/badges/static-only.svg)
+![Work IQ](./assets/badges/work-iq.svg) ![Fabric IQ](./assets/badges/fabric-iq.svg) ![Foundry IQ](./assets/badges/foundry-iq.svg) ![Web IQ](./assets/badges/web-iq.svg) ![Static only](./assets/badges/static-only.svg)
 
-This page shows how the four IQs work together on a single business question, which two composition patterns Microsoft documents, where each IQ is documented to work today, and how to choose. It is the page to forward when someone asks "so how do they connect?". The example data is synthetic. Statuses were read from Microsoft Learn on 2026-12-18 and are quoted per access path.
+This page shows how the four IQs work together on a single business question, which two composition patterns Microsoft documents, where each IQ is documented to work today, and how to choose. It is the page to forward when someone asks "so how do they connect?". The example story is illustrative: it is built from Microsoft's public sample data about a fictional retailer and is not live product output. Statuses were read from Microsoft Learn on 2026-12-18 and are quoted per access path.
 
 ## At a glance
 
@@ -32,21 +32,45 @@ This page shows how the four IQs work together on a single business question, wh
 
 <sub>Editable source: [`assets/one-question-four-iqs.drawio`](./assets/one-question-four-iqs.drawio) - regenerate with `python scripts/export_diagrams.py docs/assets`.</sub>
 
-An operations manager at a fictional company asks: "Which priority orders are at risk of missing their delivery date this week, why, and what should we do?" No single source can answer it.
+A regional operations manager at Zava DIY, a fictional home-improvement retailer in Washington State, asks: "Seattle reports the Professional Claw Hammer is out of stock. What are colleagues asking for, which stores can cover it, and who must approve an emergency reorder?" No single source can answer it.
 
-| Step | Lane | What the agent asks | Example evidence (synthetic) |
+| Step | Lane | What the agent asks | Example evidence (illustrative) |
 |---|---|---|---|
 | **1** | <img src="./assets/icons/users.svg" width="24" alt=""/> | A person asks in an agent surface. | The question above. |
 | **2** | <img src="./assets/icons/copilot.svg" width="24" alt=""/> | The agent splits it into four sub-questions, one per IQ. | A short plan. |
-| **3** | <img src="./assets/icons/m365-people.svg" width="24" alt=""/> | Work IQ: what has the team already discussed or decided? | A mail thread about a carrier delay, a review decision, a commitments file, who to loop in. |
-| **4** | <img src="./assets/icons/fabric.svg" width="24" alt=""/> | Fabric IQ: which priority orders are at risk right now? | Order, shipment and carrier entities with live values and a natural-language rule. |
-| **5** | <img src="./assets/icons/foundry-iq.svg" width="24" alt=""/> | Foundry IQ: what do our policies and contracts allow? | Cited passages: an approval threshold, a notification clause, a service-credit rule. |
-| **6** | <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Web IQ: what is changing outside? | Fresh, timestamped news and a weather warning. |
-| **7** | <img src="./assets/icons/file.svg" width="24" alt=""/> | The agent combines the evidence and cites each lane. | A grounded answer with citation chips. |
-| **8** | <img src="./assets/icons/policy.svg" width="24" alt=""/> | A person approves the actions. | Reroute, request approval, pre-notify. |
+| **3** | <img src="./assets/icons/m365-people.svg" width="24" alt=""/> | Work IQ: what are colleagues saying about the hammer, and what have they asked for? | Three emails: an empty shelf for three days, a weekly report that flags Seattle, and a contractor who needs five units by Friday. |
+| **4** | <img src="./assets/icons/fabric.svg" width="24" alt=""/> | Fabric IQ: how many does Seattle really have, and which stores can cover it? | A graph of stores, inventory, products, suppliers and categories, with stock per store and two suppliers' lead times. |
+| **5** | <img src="./assets/icons/foundry-iq.svg" width="24" alt=""/> | Foundry IQ: which roles are responsible for inventory strategy and budget oversight? | Cited passages from the role library, a sample HR document. |
+| **6** | <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Web IQ: is there current news about hammer recalls or hand-tool supply delays? | Two illustrative, timestamped results from fictional publishers. |
+| **7** | <img src="./assets/icons/file.svg" width="24" alt=""/> | The agent combines the evidence and cites each lane. | A grounded answer with citation chips: Seattle is at its reorder point, not at zero, and other stores can cover a transfer. |
+| **8** | <img src="./assets/icons/policy.svg" width="24" alt=""/> | A person approves the actions. | Transfer 50 hammers from Tacoma to Seattle, hold 5 units for the contractor, ask the Chief Operating Officer to approve an emergency reorder with the 3-day supplier. |
 
 > [!NOTE]
-> Everything in this story is synthetic and illustrative. The offline [click-through](../samples/click-through/index.html) plays it step by step; [11 - Demo walkthrough](./11-demo-walkthrough.md) is the presenter script.
+> The figures come from Microsoft's public sample data about a fictional retailer. The emails and role passages are paraphrased, and the web results are invented and marked illustrative. The offline [click-through](../samples/click-through/index.html) plays the story step by step and is not live product output; [11 - Demo walkthrough](./11-demo-walkthrough.md) is the presenter script.
+
+### Where the lanes disagree
+
+Work IQ says what colleagues believe. Fabric IQ says what the data shows. The click-through is built around that gap.
+
+| Claim in the emails | What the data shows | Lane |
+|---|---|---|
+| Seattle shows zero stock | 41 on hand minus 11 reserved leaves 30 available, exactly the reorder point of 30 | Fabric IQ |
+| Bellevue and Redmond seem to have units | Neither stocks the hammer, and neither does Kirkland | Fabric IQ |
+| Tacoma or Online may have surplus | Tacoma has 106 available, Online 78, Everett 72 and Spokane 48 | Fabric IQ |
+| Escalate to procurement for an emergency reorder if stores are low | A reorder takes 12 days from the primary supplier or 3 from the secondary | Fabric IQ |
+| No email names an approver | The role library gives inventory strategy and budget to the Chief Operating Officer | Foundry IQ |
+
+> [!IMPORTANT]
+> The sample ontology defines entity types, properties and relationships only. It has no rules, no actions and no operations agent. The "How the agent reads the data" line on the Fabric IQ step is the agent's own reading of the numbers, and anything that moves stock waits for a person.
+
+### Live equivalents in Microsoft's sample
+
+| IQ | In the click-through | Live equivalent |
+|---|---|---|
+| <img src="./assets/icons/m365-people.svg" width="20" alt=""/> **Work IQ** | Three emails about the hammer | The three seeded test emails ([13](./13-live-deployment.md#seed-the-work-iq-mailbox)) |
+| <img src="./assets/icons/fabric.svg" width="20" alt=""/> **Fabric IQ** | A graph of five entity types and stock per store | The ontology over a lakehouse, which the sample calls Contoso DIY ![Preview](./assets/badges/preview.svg) |
+| <img src="./assets/icons/foundry-iq.svg" width="20" alt=""/> **Foundry IQ** | Two role passages with citations | The HR role library in a Foundry IQ knowledge base |
+| <img src="./assets/icons/web-globe.svg" width="20" alt=""/> **Web IQ** | Two illustrative results | Any current question; live results vary |
 
 ## Pattern A: the agent fans out
 
@@ -140,11 +164,11 @@ Programmatic paths.
 
 | Question | IQ | Why |
 |---|---|---|
-| Who owns the carrier relationship, and what did we decide last week? | Work IQ | The answer lives in mail, meetings and people. |
-| Which orders are late right now? | Fabric IQ | It is live business state over governed data. |
-| Can we expedite without executive approval? | Foundry IQ | It is written policy with a citation. |
-| Is a storm affecting the route? | Web IQ | It is fresh outside information. |
-| Which priority orders are at risk and what should we do? | All four | The answer needs every kind of context. |
+| What are colleagues asking for about the hammer? | Work IQ | The answer lives in colleagues' mail. |
+| How many hammers does Seattle really have? | Fabric IQ | It is business state over governed data. |
+| Which role owns inventory strategy and budget? | Foundry IQ | It is written in company documents, with a citation. |
+| Is there a recall or a supply delay? | Web IQ | It is fresh outside information. |
+| Seattle reports the hammer is out of stock. What now? | All four | The answer needs every kind of context. |
 
 ## Microsoft IQ, Agent 365 and Agent Factory
 
@@ -160,7 +184,7 @@ Programmatic paths.
 > Status belongs to the access path, not the product name. The same IQ is generally available through one surface and in preview through another. Quote the path and the date.
 
 > [!CAUTION]
-> Never present the click-through as product output. It is synthetic and says so on every step.
+> Never present the click-through as product output. It is illustrative, built from Microsoft's public sample data about a fictional retailer, and says so on every step.
 
 > [!IMPORTANT]
 > The generally available Fabric IQ MCP reads Power BI reports and semantic models only. It "doesn't currently support Fabric ontologies or data agents". Ontology access uses the separate Ontology MCP (preview) or a Foundry or Copilot Studio connector.

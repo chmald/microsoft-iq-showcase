@@ -1,0 +1,49 @@
+{
+  "_note": "Pinned revisions of Microsoft's public sample repositories. live-demo.ps1 deploys exactly these commits. Move a pin only after re-running the live validation (live-demo.ps1 -Action Deploy, then -Action Test).",
+  "sources": {
+    "iqdeepdive": {
+      "url": "https://github.com/microsoft/iqdeepdive.git",
+      "commit": "e38be1662259e5c564cfb202a91a44999c35f7df",
+      "license": "MIT",
+      "provides": "Foundry project, Azure AI Search knowledge bases over HR documents, optional Fabric lakehouse and ontology"
+    },
+    "iq-series": {
+      "url": "https://github.com/microsoft/iq-series.git",
+      "commit": "af68eb05b03e9684e944fb19e7a76caea99ea869",
+      "license": "MIT",
+      "provides": "Foundry IQ cookbooks and the NASA Earth at Night sample knowledge base"
+    }
+  },
+  "models": [
+    { "usageName": "OpenAI.GlobalStandard.gpt-5.4", "capacity": 50, "note": "Default chat deployment of the pinned iqdeepdive template" },
+    { "usageName": "OpenAI.GlobalStandard.text-embedding-3-large", "capacity": 30, "note": "Default embedding deployment of the pinned iqdeepdive template" }
+  ],
+  "knowledgeBases": {
+    "hr": "contoso-company-kb-minimal",
+    "nasa": "earth-knowledge-base"
+  },
+  "fabric": {
+    "workspaceName": "ContosoDIYWorkspace",
+    "requiredSettings": [
+      "FABRIC_WORKSPACE_ID",
+      "FABRIC_ONTOLOGY_ID",
+      "FABRIC_ONTOLOGY_MCP_URL",
+      "FABRIC_GRAPH_ID",
+      "FABRIC_WEB_ANALYTICS_LAKEHOUSE_ID",
+      "FABRIC_WEB_ANALYTICS_SEMANTIC_MODEL_ID",
+      "FABRIC_WEB_ANALYTICS_REPORT_ID",
+      "FABRIC_DATA_AGENT_ID",
+      "FABRIC_DATA_AGENT_MCP_URL"
+    ],
+    "note": "workspaceName is the name Microsoft's sample creates by default: the script creates a workspace with this name on a capacity you already have, and Teardown deletes only a workspace with this name. requiredSettings are the identifiers the sample writes to its .env when every Fabric item exists; the script verifies them because the sample's post-provision hook continues after a failed step"
+  },
+  "workIq": {
+    "applicationId": "fdcc1f02-fc51-4226-8753-f668596af7f7",
+    "note": "Published constant in iqdeepdive/infra/create-workiq-entra.py; used only for the read-only readiness probe"
+  },
+  "dataset": {
+    "repository": "https://github.com/microsoft/ai-tour-26-zava-diy-dataset-plus-mcp",
+    "commit": "726243b50fe0f8fc10e7d799c6c8e4c4773f12df",
+    "note": "Source of the retail data the iqdeepdive Fabric script downloads (it fetches the main branch at run time, so counts can drift if upstream changes)"
+  }
+}

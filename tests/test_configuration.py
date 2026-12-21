@@ -36,7 +36,7 @@ def test_scenario_top_level_keys_are_documented():
 def test_script_environment_variables_are_documented():
     pattern = re.compile(r"""os\.(?:environ\.get|getenv|environ)\(?\[?\s*["']([A-Z][A-Z0-9_]+)["']""")
     missing = set()
-    for script in (ROOT / "scripts").glob("*.py"):
+    for script in (ROOT / "scripts").rglob("*.py"):
         for name in pattern.findall(script.read_text(encoding="utf-8")):
             if f"`{name}`" not in DOC:
                 missing.add(f"{script.name}:{name}")
@@ -46,8 +46,61 @@ def test_script_environment_variables_are_documented():
 def test_script_options_are_documented():
     option = re.compile(r"""add_argument\(\s*["'](--[a-z][a-z0-9-]+)["']""")
     missing = set()
-    for script in (ROOT / "scripts").glob("*.py"):
+    for script in (ROOT / "scripts").rglob("*.py"):
         for flag in option.findall(script.read_text(encoding="utf-8")):
             if f"`{flag}`" not in DOC:
                 missing.add(f"{script.name}:{flag}")
     assert not missing, f"script options missing from the configuration reference: {sorted(missing)}"
+
+
+LIVE = ROOT / "scripts" / "live"
+WRAPPER = (LIVE / "live-demo.ps1").read_text(encoding="utf-8")
+
+
+def test_wrapper_parameters_and_values_are_documented():
+    block = WRAPPER.split("param(", 1)[1].split("\n)", 1)[0]
+    parameters = re.findall(r"\[(?:string|switch)\]\$([A-Za-z]+)", block)
+    actions = re.search(r"ValidateSet\(([^)]*)\)\]\s*\[string\]\$Action", block).group(1)
+    only = re.search(r"ValidateSet\(([^)]*)\)\]\s*\[string\]\$Only", block).group(1)
+    values = re.findall(r"'([A-Za-z]+)'", actions + "," + only)
+    missing = sorted({f"-{p}" for p in parameters if f"`-{p}`" not in DOC} | {v for v in values if f"`{v}`" not in DOC})
+    assert len(parameters) >= 6 and len(values) >= 9
+    assert not missing, f"live-demo.ps1 parameters or values missing from the configuration reference: {missing}"
+
+
+def test_wrapper_azd_settings_and_environment_variables_are_documented():
+    ordered = re.search(r"\$settings = \[ordered\]@\{(.*?)\n    \}", WRAPPER, re.S).group(1)
+    settings = set(re.findall(r"^\s+([A-Z][A-Z0-9_]+)\s*=", ordered, re.M)) | set(re.findall(r"\$settings\.([A-Z][A-Z0-9_]+)\s*=", WRAPPER))
+    child_env = set(re.findall(r"\$env:([A-Z][A-Z0-9_]+)\s*=", WRAPPER))
+    assert len(settings) >= 8 and len(child_env) >= 8
+    missing = sorted(name for name in settings | child_env if f"`{name}`" not in DOC)
+    assert not missing, f"live-demo.ps1 settings missing from the configuration reference: {missing}"
+
+
+def test_wrapper_identifier_keys_are_documented():
+    read = set(re.findall(r"Get-Setting \$ids '([A-Za-z.]+)'", WRAPPER))
+    written = set(re.findall(r"& \$set '([A-Za-z.]+)'", WRAPPER))
+    missing = sorted(key for path in read | written for key in [path.split(".")[-1]] if f"`{key}`" not in DOC)
+    assert len(read) >= 10 and len(written) >= 6
+    assert not missing, f"identifier keys used by live-demo.ps1 missing from the configuration reference: {missing}"
+
+
+def test_smoke_test_settings_and_data_files_are_documented():
+    smoke = (LIVE / "smoke_test.py").read_text(encoding="utf-8")
+    names = set(re.findall(r"""setting\(\s*["']([A-Z][A-Z0-9_]+)["']""", smoke))
+    files = ["live-demo.ps1", "smoke_test.py", "expectations.json", "upstream.lock.json"]
+    missing = sorted([n for n in names if f"`{n}`" not in DOC] + [f for f in files if f not in DOC])
+    assert len(names) >= 3
+    assert not missing, f"smoke test settings or live files missing from the configuration reference: {missing}"
+
+
+def test_expectation_fields_and_lock_keys_are_documented():
+    lock = json.loads((LIVE / "upstream.lock.json").read_text(encoding="utf-8"))
+    expectations = json.loads((LIVE / "expectations.json").read_text(encoding="utf-8"))
+    checks = [check for group in ("foundryIq", "fabricIq", "fabricData") for check in expectations[group]]
+    fields = {key for check in checks for key in check}
+    fields |= {key for check in checks for value in check.values() if isinstance(value, dict) for key in value if check.get("type") == "rows" and key in ("file", "on", "label", "value")}
+    fields |= {group for group in expectations if not group.startswith("_")}
+    keys = {key for key in lock if not key.startswith("_")}
+    missing = sorted(name for name in fields | keys if f"`{name}`" not in DOC)
+    assert not missing, f"expectations.json fields or upstream.lock.json keys missing from the configuration reference: {missing}"

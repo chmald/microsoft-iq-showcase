@@ -11,7 +11,7 @@
 <img src="./assets/icons/file.svg" width="40" alt="Click-through page"/>
 </p>
 
-![Static only](./assets/badges/static-only.svg) ![Synthetic](./assets/badges/synthetic.svg)
+![Partly live-tested](./assets/badges/partly-live-tested.svg) ![Microsoft sample data](./assets/badges/sample-data.svg)
 
 This page helps you work out why an IQ returned nothing, returned too little, or returned the wrong thing, and why the click-through page might not load. It leads with a triage table, then one section per IQ with the order in which to check. Most "silent" results are permission trimming, missing billing, or the wrong access path, not a broken product.
 
@@ -25,6 +25,7 @@ This page helps you work out why an IQ returned nothing, returned too little, or
 | Foundry IQ shows content a user should not see | <img src="./assets/icons/foundry-iq.svg" width="24" alt="Foundry IQ"/> | ACLs are not configured or the user token is not passed | Same section |
 | Web IQ returns an authorization error | <img src="./assets/icons/web-globe.svg" width="24" alt="Web IQ"/> | The AppID, key or bound Entra app is wrong, or the subscription is not paid | [Web IQ calls fail](#web-iq-calls-fail) |
 | The click-through page is blank or has no icons | <img src="./assets/icons/file.svg" width="24" alt="Click-through page"/> | Opened outside the project folder, or scripts are blocked | [The click-through page is blank](#the-click-through-page-is-blank) |
+| `live-demo.ps1` stops, prints a Fabric traceback or says the Fabric items are incomplete | <img src="./assets/icons/dev-console.svg" width="24" alt="Live deployment script"/> | The wrong tenant, a Fabric step that fails right after it creates an item, or Fabric tenant settings | [Live deployment](#live-deployment) |
 
 ## Troubleshooting decision tree
 
@@ -89,6 +90,34 @@ Check in this order. Each step removes one whole class of cause.
 | Blank page | JavaScript is disabled or blocked | Enable scripts; the page renders from `scenario.js` |
 | No icons | The page was opened outside the project folder, so `../../docs/assets/icons` does not resolve | Open `samples/click-through/index.html` where it lives, or serve the repository root locally ([03](./03-run-the-demo.md)) |
 | Wrong step on load | A `#step=` value in the address | Remove it or set the step you want |
+
+## Live deployment
+
+Problems with `scripts/live/live-demo.ps1`, in the order you meet them. Each row was either seen while validating the deployment or follows from the sample's own documentation, and each fix is safe to repeat because every step is idempotent.
+
+| Symptom | Likely cause | Fix |
+|---|---|---|
+| `Check` fails the `azd tenant` row | azd is signed in to another tenant, or not signed in. The Azure CLI does not matter here | `azd auth login --tenant-id <TENANT_ID>`, then `-Action Check` again |
+| `Check` says the Azure CLI points at another tenant | Informational. The script never uses the Azure CLI | Nothing to do |
+| `Quota` fails | No free quota for `gpt-5.4` or `text-embedding-3-large` in the region | Request quota, or set a different `location` and a new `environmentName` in `demo-ids.local.json` |
+| `uv sync --locked` fails: the index is "no longer configured" | Your uv uses a package index other than `pypi.org`, such as a corporate proxy, so the sample's lock file does not match it | The script re-locks against your index with the same versions and continues. Nothing to do |
+| A package such as `cryptography` fails to build on Windows on Arm | No native wheel exists for that package on that platform | The script asks uv for an x64 Python 3.13, which runs under emulation. Set `python` to override it |
+| Provisioning looks stuck on the Search service | Creating an Azure AI Search service can take around ten minutes | Wait. The deployment output lists each resource as it completes |
+| `ENABLE_FABRIC_ITEMS is true but neither FABRIC_CAPACITY_ID nor FABRIC_WORKSPACE_ID is set` | With an existing capacity, Microsoft's template writes an empty `FABRIC_CAPACITY_ID` back into the azd environment after provisioning | Fixed in the script: it creates the workspace itself and passes `FABRIC_WORKSPACE_ID`. If you ran the sample by hand, set `FABRIC_WORKSPACE_ID` instead |
+| A traceback ending in `KeyError: 'status'` from `create-lakehouse.py` | A known issue in the pinned Fabric SDK: Fabric answered the create synchronously, and the SDK's callback expects a long-running-operation response. The item is created, then the step stops | The script reads the failed step and the missing identifiers from the output and retries the sample's steps, up to four passes. The next pass finds the item and continues |
+| `Project not found` from `create-toolbox-foundryiq.py` | Foundry's toolbox service answers 404 to the update of the toolbox's default version (`PATCH .../toolboxes/<name>`) although the project exists and creating a version works. On a redeploy after a teardown it lasted about 35 minutes after the project was created and then cleared. The recorded run also deleted the toolbox once while diagnosing, so time and the deletion are both candidates. The first deployment did not hit it, and the cause was not found | The demo is unaffected: only hosted agents use the toolbox, and this pattern does not deploy them. The script reports the step, exits 2 and does not spend a retry pass on it. Re-run `-Action Deploy` later: it sets the default version once Foundry accepts the update |
+| "The Fabric items are still incomplete after 4 passes", or `Deploy` exits with code 2 | The ontology ![Preview](./assets/badges/preview.svg) needs a tenant setting that is off (`403 FeatureNotAvailable`, which Fabric marks as not retriable), or a step keeps failing | If the message names `FeatureNotAvailable`, ask a Fabric administrator to turn on **Users can create ontology (preview) items** ([13](./13-live-deployment.md#what-the-script-does)), then re-run `-Action Deploy`. Otherwise read the traceback above it, check that the capacity is running (`-Action Resume`) and that you are an administrator of the workspace |
+| The sample's hook printed errors but `azd provision` reported success | The sample's post-provision hook continues after a failed step | The script reads the failed steps from the output and verifies the Fabric identifiers instead of trusting the exit code. Do the same if you run the sample by hand |
+| `Test` reports `FOUNDRY-*` failures with 401 or 403 | Role assignments for your user have not propagated yet, or the wrong identity is signed in | Wait a few minutes and re-run `-Action Test`. Confirm the `azd tenant` row of `Check` |
+| `Test` reports a Search api-version error | The pinned sample's knowledge base api-version has been retired | Pass `--kb-api-version` with a newer version from the [Search REST version list](https://learn.microsoft.com/en-us/rest/api/searchservice/search-service-api-versions), or move the pin in `upstream.lock.json` |
+| `Test` skips the Fabric checks | The Fabric capacity is paused or `FABRIC_ONTOLOGY_MCP_URL` is not set | `-Action Resume`, or deploy with Fabric enabled |
+| `FABRIC-*` fails with an empty response or a JSON parse error | The ontology endpoint can answer an empty `200 OK` when a question takes about a minute or longer | Re-run `-Action Test`. The test already retries each question and allows 120 seconds |
+| `FABRIC-2` fails and the detail lists the numbers that are missing | The agent answered with the quantity on hand instead of the available quantity, or the retail data changed upstream | Compare with the table in [13](./13-live-deployment.md#what-the-live-data-returns). The data is downloaded from a repository's `main` branch, so update `expectations.json` and the click-through together if it changed |
+| The Work IQ lane returns nothing | Not part of the script. It needs a Microsoft 365 Copilot licence, tenant enablement and the seeded emails | [Work IQ returns nothing](#work-iq-returns-nothing) and [13](./13-live-deployment.md#seed-the-work-iq-mailbox) |
+| `Teardown` cannot delete the resource group | Resources are still being created, or a policy blocks deletion | Wait and retry; check the resource group in the portal |
+
+> [!TIP]
+> Re-running `-Action Deploy` is the normal fix for a transient failure. It re-checks everything, skips what exists and continues. Logs are not stored: pipe the output to a file with `Tee-Object` if you want a record.
 
 ## Diagnostic order
 

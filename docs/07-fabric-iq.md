@@ -12,7 +12,7 @@
 <img src="./assets/icons/power-bi.svg" width="40" alt="Power BI"/>
 </p>
 
-![Fabric IQ](./assets/badges/fabric-iq.svg) ![Preview](./assets/badges/preview.svg) ![Static only](./assets/badges/static-only.svg)
+![Fabric IQ](./assets/badges/fabric-iq.svg) ![Preview](./assets/badges/preview.svg) ![Partly live-tested](./assets/badges/partly-live-tested.svg)
 
 Fabric IQ gives agents the live state of the business: entities, relationships, properties, actions and rules, grounded in the analytical, real-time and operational data that already lives in OneLake. This page covers its three layers, the items in the IQ workload with their status, how an ontology models a business, every documented way to reach it, and what you need to run it. Facts were read from Microsoft Learn on 2026-12-18.
 
@@ -55,7 +55,7 @@ The IQ workload is itself in preview, and items can belong to several workloads.
 
 ## Ontology in practice
 
-An ontology declares what connects and why; Graph stores and traverses those connections. The Learn example traces "Order > Shipment > Temperature Sensor > Cold Chain Breach" to explain an outcome. The synthetic story in this pattern uses Customer, Order, Shipment and Carrier.
+An ontology declares what connects and why; Graph stores and traverses those connections. The Learn example traces "Order > Shipment > Temperature Sensor > Cold Chain Breach" to explain an outcome. The story in this pattern is illustrative and built from Microsoft's public sample data for a fictional retailer: its ontology has the entity types Store, Inventory, Product, Supplier and Category, joined by the relationships holds, records stock for, supplies and contains. That sample ontology defines no rules and no actions.
 
 | Concept | What you define | Detail |
 |---|---|---|
@@ -67,7 +67,7 @@ An ontology declares what connects and why; Graph stores and traverses those con
 
 <details><summary><b>Rules versus actions</b></summary>
 
-A rule in an ontology is a natural-language definition, for example "a priority order is at risk when its estimated arrival is later than the promised date". Agents read the rule and apply it. Operations-agent actions are separate: an action has a name, a description and optional parameters, and can invoke a notebook or a flow. This is why the click-through labels the reroute as a governed action that needs approval, not something the ontology runs.
+A rule in an ontology is a natural-language definition, for example "a product needs a reorder when its available quantity is at or below its reorder point". Agents read the rule and apply it. Operations-agent actions are separate: an action has a name, a description and optional parameters, and can invoke a notebook or a flow. The sample ontology behind this pattern defines no rules and no actions, so the click-through labels the transfer and the reorder as simulated recommendations that wait for a human decision; the ontology runs nothing.
 
 </details>
 
@@ -116,6 +116,9 @@ A rule in an ontology is a natural-language definition, for example "a priority 
 
 > [!WARNING]
 > Previews "aren't meant for production use" and have no SLAs ([preview terms](https://learn.microsoft.com/en-us/fabric/fundamentals/preview)). The old ontology experience retires on 2027-01-31 per the ontology overview, so verify which experience your tenant uses.
+
+> [!IMPORTANT]
+> The ontology needs a tenant setting that only a Fabric administrator can change. In a test deployment on 2026-12-18, creating an ontology failed with `403 FeatureNotAvailable` ("The feature is not available", marked not retriable) because that setting was off. In the same workspace the lakehouse, its eleven tables, a graph model, a semantic model and a report were created without any setting change. If your ontology step fails the same way, see [13 - Live deployment](./13-live-deployment.md#what-the-script-does).
 
 > [!CAUTION]
 > Freshness wording varies: the binding guide says to refresh the ontology item for new rows, while the overview says consumers can query the live bound source. Validate freshness for the consumer you will show.
