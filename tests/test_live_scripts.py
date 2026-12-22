@@ -21,6 +21,8 @@ SUBSCRIPTION = "bbbbbbbb-2222-4222-8222-222222222222"
 
 
 def load_smoke():
+    if str(LIVE) not in sys.path:
+        sys.path.insert(0, str(LIVE))  # smoke_test imports its sibling helper module the way it does when run as a script
     spec = importlib.util.spec_from_file_location("smoke_test", LIVE / "smoke_test.py")
     module = importlib.util.module_from_spec(spec)
     sys.modules[spec.name] = module
@@ -907,3 +909,299 @@ def test_a_paused_capacity_skips_the_data_agent_checks_and_strict_mode_fails_the
     assert rows["FABRIC-AGENT-1"]["status"] == "SKIP" and rows["FABRIC-AGENT-1"]["detail"] == smoke.CAPACITY_NOT_RUNNING
     assert smoke.main([*base, "--require-fabric-iq"]) == 1
     assert session.asked == [], "a paused capacity must not reach the data agent"
+
+
+# --- Work IQ and Web IQ checks --------------------------------------------------------------------
+
+def lanes_module():
+    load_smoke()  # puts scripts/live on sys.path
+    import iq_lanes
+
+    return iq_lanes
+
+
+def work_sse(payload):
+    return f"event: message\ndata: {json.dumps(payload)}\n\n"
+
+
+def scripted_work_iq(monkeypatch, *replies):
+    """Answer each Work IQ call with the next scripted (status, text); the last reply repeats."""
+    lanes, seen, queue = lanes_module(), [], list(replies)
+
+    def post(url, headers, body, timeout=60):
+        seen.append({"url": url, "headers": headers, "body": body})
+        status, text = queue.pop(0) if len(queue) > 1 else queue[0]
+        return lanes.HttpResult(status, text)
+
+    monkeypatch.setattr(lanes, "http_post", post)
+    return seen
+
+
+def work_checks():
+    return json.loads((LIVE / "expectations.json").read_text(encoding="utf-8"))["workIq"]
+
+
+def web_checks():
+    return json.loads((LIVE / "expectations.json").read_text(encoding="utf-8"))["webIq"]
+
+
+def test_the_work_iq_and_web_iq_expectations_are_well_formed_and_match_the_story():
+    work, web = work_checks(), web_checks()
+    assert [c["id"] for c in work] == ["WORK-1", "WORK-2"] and [c["id"] for c in web] == ["WEB-1", "WEB-2"]
+    tools, ask = work
+    assert tools["type"] == "tools" and "ask" in tools["expectAll"]
+    assert ask["type"] == "ask" and ask["question"] and ask["expectAll"] and ask["expectAny"] and "Seed the Work IQ mailbox" in ask["needsSeed"]
+    assert {c["path"] for c in web} == {"/search/web", "/search/news"} and all(c["query"] and c["minResults"] >= 1 for c in web)
+    story = (ROOT / "samples" / "click-through" / "scenario.js").read_text(encoding="utf-8")
+    for token in ask["expectAll"] + ask["expectAny"]:
+        assert token.lower() in story.lower(), f"the click-through story no longer mentions {token!r}, which the Work IQ check asserts"
+
+
+def test_work_iq_checks_are_skipped_with_the_reason_when_nobody_can_sign_in():
+    smoke = load_smoke()
+    rows = asyncio.run(smoke.run_work_iq(work_checks(), None, "run live-demo.ps1 -Action SignIn"))
+    assert [(r.id, r.status, r.detail) for r in rows] == [("WORK-1", "SKIP", "run live-demo.ps1 -Action SignIn"), ("WORK-2", "SKIP", "run live-demo.ps1 -Action SignIn")]
+    assert rows[0].area == "Work IQ"
+
+
+def test_the_work_iq_checks_list_the_tools_then_find_the_seed_emails(monkeypatch):
+    smoke = load_smoke()
+    tools = work_sse({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "ask"}, {"name": "fetch"}]}})
+    answer = work_sse({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"answer": "Three colleagues wrote about the hammer being out of stock in Seattle."}}})
+    seen = scripted_work_iq(monkeypatch, (200, tools), (200, answer))
+    rows = asyncio.run(smoke.run_work_iq(work_checks(), lambda: "user-token"))
+    assert [(r.id, r.status) for r in rows] == [("WORK-1", "PASS"), ("WORK-2", "PASS")]
+    assert [call["body"]["method"] for call in seen] == ["tools/list", "tools/call"] and seen[1]["body"]["params"]["name"] == "ask"
+    assert all(call["headers"]["Authorization"] == "Bearer user-token" for call in seen)
+    assert rows[0].excerpt == "tools: ask, fetch" and "hammer" in rows[1].excerpt.lower()
+
+
+def test_work_iq_that_answers_without_the_seed_mail_is_a_warning_not_a_failure(monkeypatch):
+    smoke = load_smoke()
+    nothing = work_sse({"jsonrpc": "2.0", "id": 1, "result": {"structuredContent": {"answer": "I could not find any recent email about that."}}})
+    scripted_work_iq(monkeypatch, (200, work_sse({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "ask"}]}})), (200, nothing))
+    rows = asyncio.run(smoke.run_work_iq(work_checks(), lambda: "t"))
+    assert [r.status for r in rows] == ["PASS", "WARN"]
+    assert rows[1].detail.startswith("Work IQ answered, but the three seed emails are not in") and "missing: hammer" in rows[1].detail
+
+
+@pytest.mark.parametrize("status, expected, fragment", [(403, "FAIL", "Copilot credits"), (401, "SKIP", "Sign in again"), (500, "FAIL", "HTTP 500")])
+def test_work_iq_refusals_fail_with_the_fix_and_an_expired_sign_in_skips(monkeypatch, status, expected, fragment):
+    smoke = load_smoke()
+    scripted_work_iq(monkeypatch, (status, json.dumps({"error": {"message": "scripted"}})))
+    rows = asyncio.run(smoke.run_work_iq(work_checks(), lambda: "t"))
+    assert {r.status for r in rows} == {expected} and all(fragment in r.detail for r in rows)
+
+
+def test_a_used_up_work_iq_credit_quota_fails_the_seed_email_check_with_the_fix(monkeypatch):
+    smoke = load_smoke()
+    quota = work_sse({"jsonrpc": "2.0", "id": 1, "error": {"message": "The caller has exhausted the AI credit quota for WorkIQ."}})
+    scripted_work_iq(monkeypatch, (200, work_sse({"jsonrpc": "2.0", "id": 1, "result": {"tools": [{"name": "ask"}]}})), (200, quota))
+    rows = asyncio.run(smoke.run_work_iq(work_checks(), lambda: "t"))
+    assert [r.status for r in rows] == ["PASS", "FAIL"]
+    assert "exhausted the AI credit quota" in rows[1].detail and "administrator" in rows[1].detail
+
+
+def test_a_sign_in_that_expires_between_the_checks_skips_the_rest(monkeypatch):
+    smoke, lanes = load_smoke(), lanes_module()
+
+    def expired():
+        raise lanes.SignInRequired("sign in again")
+
+    rows = asyncio.run(smoke.run_work_iq(work_checks(), expired))
+    assert [r.status for r in rows] == ["FAIL", "SKIP"] and rows[1].detail == "sign in again"
+
+
+WEB_RESULTS = {"webResults": [{"title": "Foundry IQ", "url": "https://learn.example.com/a", "content": "A knowledge base groups sources."}]}
+
+
+def test_web_iq_checks_are_skipped_without_a_key_and_pass_with_cited_results(monkeypatch):
+    smoke = load_smoke()
+    monkeypatch.setattr(smoke, "setting", lambda name, default="": default)
+    import iq_common
+
+    monkeypatch.setattr(iq_common, "setting", lambda name, default="": default)
+    rows = asyncio.run(smoke.run_web_iq(web_checks()))
+    assert [r.status for r in rows] == ["SKIP", "SKIP"] and "WEB_IQ_KEY" in rows[0].detail
+    monkeypatch.setattr(iq_common, "setting", lambda name, default="": "secret-key" if name == "WEB_IQ_KEY" else default)
+    seen = scripted_work_iq(monkeypatch, (200, json.dumps(WEB_RESULTS)))
+    rows = asyncio.run(smoke.run_web_iq(web_checks()))
+    assert [r.status for r in rows] == ["PASS", "PASS"] and rows[0].detail == "1 results, each with a URL"
+    assert [call["url"].rsplit("/", 1)[-1] for call in seen] == ["web", "news"] and seen[0]["headers"]["x-apikey"] == "secret-key"
+    assert "secret-key" not in json.dumps([r.__dict__ for r in rows])
+
+
+def test_web_iq_results_that_cannot_be_cited_or_a_refused_key_fail(monkeypatch):
+    smoke = load_smoke()
+    import iq_common
+
+    monkeypatch.setattr(iq_common, "setting", lambda name, default="": "secret-key" if name == "WEB_IQ_KEY" else default)
+    scripted_work_iq(monkeypatch, (200, json.dumps({"webResults": [{"title": "No link", "url": "", "content": "x"}]})))
+    uncited = asyncio.run(smoke.run_web_iq(web_checks()))
+    assert {r.status for r in uncited} == {"FAIL"} and "without a URL" in uncited[0].detail
+    scripted_work_iq(monkeypatch, (200, json.dumps({"webResults": []})))
+    assert "0 results, expected at least 1" in asyncio.run(smoke.run_web_iq(web_checks()))[0].detail
+    scripted_work_iq(monkeypatch, (401, json.dumps({"userMessage": "The key is not valid."})))
+    refused = asyncio.run(smoke.run_web_iq(web_checks()))
+    assert {r.status for r in refused} == {"FAIL"} and "The key is not valid." in refused[0].detail
+
+
+def test_strict_mode_is_per_area_so_a_missing_work_iq_sign_in_does_not_fail_a_web_iq_run():
+    smoke = load_smoke()
+    rows = [smoke.Outcome("WORK-1", "Work IQ", "Tools", "SKIP", "not signed in"), smoke.Outcome("WEB-1", "Web IQ", "Search", "SKIP", "no key"),
+            smoke.Outcome("FABRIC-1", "Fabric IQ", "Ontology", "SKIP", "no endpoint"), smoke.Outcome("WORK-2", "Work IQ", "Mail", "PASS", "found it")]
+    smoke.require_areas(rows, "work")
+    assert [r.status for r in rows] == ["FAIL", "SKIP", "SKIP", "PASS"]
+    assert rows[0].detail == "required (--require-work-iq) but not verified: not signed in"
+    smoke.require_areas(rows, "web")
+    assert rows[1].status == "FAIL" and rows[2].status == "SKIP"
+
+
+def test_the_strict_options_turn_a_missing_sign_in_or_key_into_a_failing_exit_code(monkeypatch, tmp_path):
+    smoke, report = load_smoke(), tmp_path / "report.json"
+    import iq_common
+
+    monkeypatch.setattr(smoke, "load_settings", lambda env_file: None)
+    monkeypatch.setattr(iq_common, "setting", lambda name, default="": default)
+    monkeypatch.setattr(smoke, "work_iq_gate", lambda: (None, "run live-demo.ps1 -Action SignIn"))
+    base = ["--env-file", str(tmp_path / ".env"), "--json-out", str(report)]
+    assert smoke.main([*base, "--only", "work"]) == 0 and smoke.main([*base, "--only", "web"]) == 0
+    assert smoke.main([*base, "--only", "work", "--require-work-iq"]) == 1
+    rows = {row["id"]: row for row in json.loads(report.read_text(encoding="utf-8"))}
+    assert rows["WORK-1"]["status"] == "FAIL" and "run live-demo.ps1 -Action SignIn" in rows["WORK-1"]["detail"]
+    assert smoke.main([*base, "--only", "web", "--require-web-iq"]) == 1
+    assert smoke.main([*base, "--only", "web", "--require-work-iq"]) == 0, "requiring Work IQ must not fail a Web IQ-only run"
+
+
+# --- the wrapper's Work IQ and Web IQ actions -----------------------------------------------------
+
+@needs_pwsh
+@pytest.mark.parametrize("flags, message", [(("-RequireWorkIQ", "-Only", "foundry"), "-RequireWorkIQ cannot be combined with -Only foundry"),
+                                            (("-RequireWebIQ", "-Only", "work"), "-RequireWebIQ cannot be combined with -Only work"),
+                                            (("-RequireFabricIQ", "-Only", "web"), "-RequireFabricIQ cannot be combined with -Only web")])
+def test_a_strict_option_cannot_be_combined_with_an_area_that_never_looks_at_it(tmp_path, flags, message):
+    result = plan(tmp_path, {"fabric": "create"}, flags=flags)
+    assert result.returncode != 0 and message in result.stdout + result.stderr
+    assert plan(tmp_path, {"fabric": "create"}, flags=("-RequireWorkIQ", "-Only", "work")).returncode == 0
+
+
+@needs_pwsh
+def test_the_plan_lists_the_actions_for_the_live_app_work_iq_and_web_iq(tmp_path):
+    out = plan(tmp_path).stdout
+    for action in ("-Action App", "-Action WorkIqSetup", "-Action SignIn", "-Action WebIqSetup", "-Action WebIqKey"):
+        assert action in out
+
+
+@needs_pwsh
+def test_the_web_iq_account_name_is_stable_global_friendly_and_tied_to_the_subscription(tmp_path):
+    out = run_wrapper_functions(tmp_path, ["Get-WebIqAccountName"], """
+$Cfg = @{ SubscriptionId = 'aaaaaaaa-1111-4111-8111-111111111111' }
+$first = Get-WebIqAccountName; $again = Get-WebIqAccountName
+$Cfg = @{ SubscriptionId = 'bbbbbbbb-2222-4222-8222-222222222222' }
+[pscustomobject]@{ First = $first; Again = $again; Other = (Get-WebIqAccountName) } | ConvertTo-Json -Compress
+""")
+    assert out["First"] == out["Again"] != out["Other"]
+    assert re.fullmatch(r"webiq[0-9a-f]{10}", out["First"])
+
+
+SETUP_NAMES = ["Invoke-WebIqSetup", "Get-WebIqAccountName", "Get-ErrorText", "Write-Step", "Write-Note", "Hide-Id", "Get-Identity"]
+SETUP_PRELUDE = """
+$Cfg = @{ SubscriptionId = 'sub-1'; ResourceGroup = 'rg-demo' }
+$ArmBase = 'https://arm.example'; $ArmScope = 'arm'; $WebIqApi = '2026-06-01-preview'
+$script:state = 'NotRegistered'; $script:created = $false; $script:puts = [System.Collections.Generic.List[object]]::new(); $script:registered = 0
+function Get-Identity { }
+function Write-Step([string]$Text) { }
+function Write-Note([string]$Text) { }
+function Invoke-Api { param([string]$Uri, [string]$Scope, [string]$Method = 'GET', $Body = $null)
+    if ($Uri -like '*/resourcegroups/rg-demo[?]*') { return [pscustomobject]@{ Status = 200; Body = [pscustomobject]@{} } }
+    if ($Uri -like '*/providers/Microsoft.WebIQ/register[?]*') { $script:registered++; $script:state = 'Registered'; return [pscustomobject]@{ Status = 200; Body = $null } }
+    if ($Uri -like '*/providers/Microsoft.WebIQ[?]*') { return [pscustomobject]@{ Status = 200; Body = [pscustomobject]@{ registrationState = $script:state } } }
+    if ($Method -eq 'PUT') { $script:puts.Add(@{ Uri = $Uri; Body = $Body }); return & $script:put }
+    if ($script:created) { return [pscustomobject]@{ Status = 200; Body = [pscustomobject]@{ properties = [pscustomobject]@{ provisioningState = 'Succeeded' } } } }
+    [pscustomobject]@{ Status = 404; Body = $null } }
+"""
+
+
+def run_web_iq_setup(tmp_path, put_answer):
+    return run_wrapper_functions(tmp_path, SETUP_NAMES, SETUP_PRELUDE + f"""
+$script:put = {{ {put_answer} }}
+$threw = ''
+try {{ Invoke-WebIqSetup *> $null }} catch {{ $threw = $_.Exception.Message }}
+[pscustomobject]@{{ Threw = $threw; Registered = $script:registered; Puts = @($script:puts | ForEach-Object {{ [pscustomobject]@{{ Uri = $_.Uri; Body = $_.Body }} }}) }} | ConvertTo-Json -Depth 8 -Compress
+""")
+
+
+@needs_pwsh
+def test_web_iq_setup_registers_the_provider_and_creates_the_account_the_way_microsoft_documents(tmp_path):
+    out = run_web_iq_setup(tmp_path, "$script:created = $true; [pscustomobject]@{ Status = 201; Body = $null }")
+    assert out["Threw"] == "" and out["Registered"] == 1 and len(out["Puts"]) == 1
+    put = out["Puts"][0]
+    assert re.search(r"/subscriptions/sub-1/resourceGroups/rg-demo/providers/Microsoft\.WebIQ/accounts/webiq[0-9a-f]{10}\?api-version=2026-06-01-preview$", put["Uri"])
+    assert put["Body"] == {"location": "global", "kind": "WebIQ.Grounding", "sku": {"name": "G3"}, "properties": {"statisticsEnabled": False}}
+
+
+@needs_pwsh
+def test_web_iq_setup_explains_a_subscription_that_web_iq_is_not_enabled_for(tmp_path):
+    refusal = "[pscustomobject]@{ Status = 400; Body = [pscustomobject]@{ error = [pscustomobject]@{ message = 'The feature is not enabled for the selected subscription.' } } }"
+    out = run_web_iq_setup(tmp_path, refusal)
+    assert "Web IQ is not enabled for this subscription" in out["Threw"] and "paid subscription" in out["Threw"] and "account representative" in out["Threw"]
+    other = run_web_iq_setup(tmp_path, "[pscustomobject]@{ Status = 500; Body = 'boom' }")
+    assert "Creating the Web IQ account failed (HTTP 500)" in other["Threw"] and "enabled" not in other["Threw"].lower().split("failed")[0]
+
+
+KEY_NAMES = ["Invoke-WebIqKey", "Merge-DotEnv", "Read-DotEnv", "Write-Step", "Write-Note", "Hide-Id"]
+
+
+def run_web_iq_key(tmp_path, key, status):
+    env = tmp_path / "sample.env"
+    env.write_text("AZURE_ENV_NAME=iq-showcase\n", encoding="utf-8")
+    out = run_wrapper_functions(tmp_path, KEY_NAMES, f"""
+$DeepDive = '{tmp_path}'
+Move-Item '{env}' '{tmp_path / ".env"}' -Force
+$env:WEB_IQ_KEY = '{key}'
+function Write-Step([string]$Text) {{ }}
+function Invoke-RestMethod {{ param($Uri, $Method, $Headers, $ContentType, $Body, [switch]$SkipHttpErrorCheck, $StatusCodeVariable)
+    $script:seen = @{{ Uri = $Uri; Key = $Headers['x-apikey']; Body = $Body }}
+    Set-Variable -Name $StatusCodeVariable -Value {status} -Scope 1
+    if ({status} -eq 200) {{ [pscustomobject]@{{ webResults = @([pscustomobject]@{{ title = 'one' }}) }} }} else {{ [pscustomobject]@{{ userMessage = 'The key is not valid.' }} }} }}
+$threw = ''
+try {{ $shown = Invoke-WebIqKey 6>&1 | Out-String }} catch {{ $threw = $_.Exception.Message; $shown = '' }}
+[pscustomobject]@{{ Threw = $threw; Shown = $shown; Seen = $script:seen; Env = @(Get-Content '{tmp_path / ".env"}') }} | ConvertTo-Json -Depth 6 -Compress
+""")
+    return out
+
+
+@needs_pwsh
+def test_a_web_iq_key_is_checked_with_one_search_and_saved_only_when_it_works(tmp_path):
+    out = run_web_iq_key(tmp_path, "key-0123456789", 200)
+    assert out["Threw"] == "" and out["Seen"]["Uri"] == "https://api.microsoft.ai/v3/search/web" and out["Seen"]["Key"] == "key-0123456789"
+    assert json.loads(out["Seen"]["Body"])["maxResults"] == 1
+    assert out["Env"] == ["AZURE_ENV_NAME=iq-showcase", "WEB_IQ_KEY=key-0123456789"]
+    assert "key-0123456789" not in out["Shown"], "the key must never be echoed"
+
+
+@needs_pwsh
+def test_a_refused_web_iq_key_is_not_saved_and_not_echoed(tmp_path):
+    out = run_web_iq_key(tmp_path, "key-0123456789", 401)
+    assert "HTTP 401" in out["Threw"] and "The key is not valid." in out["Threw"] and "was not saved" in out["Threw"]
+    assert "key-0123456789" not in out["Threw"] and out["Env"] == ["AZURE_ENV_NAME=iq-showcase"]
+
+
+@needs_pwsh
+@pytest.mark.parametrize("name, kept", [("IQDeepDive-WorkIQ-search-abc", False), ("A different application", True)])
+def test_teardown_deletes_only_the_work_iq_app_the_wrapper_created(tmp_path, name, kept):
+    env, record = tmp_path / ".env", tmp_path / "work-iq-signin.local.json"
+    env.write_text("KEEP=1\nWORK_IQ_SEARCH_ENTRA_APP_ID=app-1\nWORK_IQ_SEARCH_ENTRA_TENANT_ID=tenant-1\nWORK_IQ_SEARCH_FEDERATED_CREDENTIAL_ID=fic-1\n", encoding="utf-8")
+    record.write_text("{}", encoding="utf-8")
+    out = run_wrapper_functions(tmp_path, ["Remove-WorkIqApp", "Remove-DotEnvKeys", "Read-DotEnv", "Write-Step", "Write-Note", "Hide-Id"], f"""
+$DeepDive = '{tmp_path}'; $GraphBase = 'https://graph.example'; $GraphScope = 'graph'; $WorkIqSignInRecord = '{record}'
+function Write-Step([string]$Text) {{ }}
+$script:answer = {{ param($Uri, $Method)
+    if ($Method -eq 'DELETE') {{ return [pscustomobject]@{{ Status = 204; Body = $null }} }}
+    [pscustomobject]@{{ Status = 200; Body = [pscustomobject]@{{ id = 'object-1'; displayName = '{name}' }} }} }}
+Remove-WorkIqApp *> $null
+[pscustomobject]@{{ Calls = @($script:calls); Env = @(Get-Content '{env}'); Record = (Test-Path '{record}') }} | ConvertTo-Json -Compress
+""")
+    deleted = any(call.startswith("DELETE https://graph.example/applications/object-1") for call in out["Calls"])
+    assert deleted is not kept
+    assert out["Record"] is kept and (out["Env"] == ["KEEP=1"]) is not kept

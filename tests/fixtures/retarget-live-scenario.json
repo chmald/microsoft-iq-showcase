@@ -1,0 +1,35 @@
+{
+  "meta": {
+    "title": "One question, four IQs - live",
+    "subtitle": "A second, unrelated story told by the same app",
+    "liveNotice": "Live: each answer comes from a service in your own tenant."
+  },
+  "guard": {
+    "domainTerms": [
+      "tailspin", "onboarding", "hire", "hires", "badge", "laptop", "laptops",
+      "orientation", "cohort", "screening", "background", "equipment"
+    ]
+  },
+  "question": "Do the new hires starting Monday have their laptops and badges, and who signs off on the background screening exceptions?",
+  "defaults": {
+    "work": { "prompt": "Check my recent emails about the Monday onboarding cohort and summarize what people are asking for.", "options": {} },
+    "fabric": { "prompt": "How many laptops and badges are ready for the Monday cohort?", "options": { "mode": "ontology", "tool": "ask_ontology", "argument": "request" } },
+    "foundry": { "prompt": "Who approves background screening exceptions for new hires?", "options": { "knowledgeBase": "people-policies-kb" } },
+    "web": { "prompt": "background screening turnaround times", "options": { "path": "/search/web", "maxResults": 3 } }
+  },
+  "prompts": [
+    {
+      "id": "onboarding",
+      "group": "The story",
+      "title": "Is the Monday cohort ready?",
+      "note": "All four IQs.",
+      "question": "Do the new hires starting Monday have their laptops and badges, and who signs off on the background screening exceptions?",
+      "lanes": {
+        "work": { "prompt": "Check my recent emails about the Monday onboarding cohort and summarize what people are asking for." },
+        "fabric": { "prompt": "How many laptops and badges are ready for the Monday cohort?" },
+        "foundry": { "prompt": "Who approves background screening exceptions for new hires?" },
+        "web": { "prompt": "background screening turnaround times" }
+      }
+    }
+  ]
+}

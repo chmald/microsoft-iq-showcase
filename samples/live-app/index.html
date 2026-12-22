@@ -1,0 +1,63 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Microsoft IQ live</title>
+  <link rel="icon" href="data:,">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="accent" aria-hidden="true"></div>
+  <a class="skip" href="#main">Skip to the demo</a>
+
+  <div class="app">
+    <header class="top">
+      <div class="top__titles">
+        <h1 id="title" class="top__title"></h1>
+        <p id="subtitle" class="top__subtitle"></p>
+      </div>
+      <nav id="chips" class="chips" aria-label="Service readiness"></nav>
+      <div class="tabs" role="tablist" aria-label="View">
+        <button type="button" id="btn-library" class="tab" aria-expanded="false" aria-controls="library">Prompts</button>
+        <button type="button" id="tab-ask" class="tab" role="tab" aria-selected="true" aria-controls="view-ask">Ask</button>
+        <button type="button" id="tab-verify" class="tab" role="tab" aria-selected="false" aria-controls="view-verify">Verify</button>
+      </div>
+    </header>
+
+    <div class="body">
+      <aside id="library" class="library" aria-label="Prompt library"></aside>
+      <main id="main" class="main" tabindex="-1">
+        <section id="view-ask" role="tabpanel" aria-label="Ask">
+          <div class="asker">
+            <label class="asker__label" for="question">Business question</label>
+            <textarea id="question" rows="2" spellcheck="true"></textarea>
+            <div class="asker__row">
+              <button type="button" id="btn-ask" class="btn btn--primary">Ask the IQs</button>
+              <label class="check" for="plan-model"><input type="checkbox" id="plan-model"> Let the model plan one sub-question per IQ</label>
+              <span class="grow"></span>
+              <span id="notice" class="badge" role="note"></span>
+            </div>
+          </div>
+          <div id="device" class="device" hidden></div>
+          <div id="lanes" class="lanes"></div>
+          <section id="answer" class="answer" aria-live="polite" hidden></section>
+        </section>
+
+        <section id="view-verify" role="tabpanel" aria-label="Verify" hidden>
+          <div class="verify__bar">
+            <button type="button" id="btn-verify-all" class="btn btn--primary">Run every check</button>
+            <span id="verify-note" class="top__subtitle">These are the same checks as live-demo.ps1 -Action Test, run in the sample's Python environment.</span>
+          </div>
+          <div id="verify" class="verify"></div>
+        </section>
+      </main>
+    </div>
+  </div>
+
+  <div id="live" class="sr-only" aria-live="polite" aria-atomic="true"></div>
+  <div id="toast" class="toast" role="status" aria-live="polite" hidden></div>
+  <noscript><p>This app needs JavaScript. It runs from a local server: start it with live-demo.ps1 -Action App.</p></noscript>
+  <script src="app.js"></script>
+</body>
+</html>

@@ -12,7 +12,7 @@
 <img src="./assets/icons/code.svg" width="40" alt="Custom agents"/>
 </p>
 
-![Work IQ](./assets/badges/work-iq.svg) ![Fabric IQ](./assets/badges/fabric-iq.svg) ![Foundry IQ](./assets/badges/foundry-iq.svg) ![Web IQ](./assets/badges/web-iq.svg) ![Static only](./assets/badges/static-only.svg)
+![Work IQ](./assets/badges/work-iq.svg) ![Fabric IQ](./assets/badges/fabric-iq.svg) ![Foundry IQ](./assets/badges/foundry-iq.svg) ![Web IQ](./assets/badges/web-iq.svg) ![Partly live-tested](./assets/badges/partly-live-tested.svg)
 
 This page shows how the four IQs work together on a single business question, which two composition patterns Microsoft documents, where each IQ is documented to work today, and how to choose. It is the page to forward when someone asks "so how do they connect?". The example story is illustrative: it is built from Microsoft's public sample data about a fictional retailer and is not live product output. Statuses were read from Microsoft Learn on 2026-12-18 and are quoted per access path.
 
@@ -84,6 +84,9 @@ The agent decides which IQs to call and holds the plan. Each IQ is reached throu
 | <img src="./assets/icons/web-globe.svg" width="20" alt=""/> **Web IQ** | `POST https://api.microsoft.ai/v3/search/web`, or MCP at `https://api.microsoft.ai/v3/mcp` (tool `auto`), or an SDK | API key (`x-apikey` header) or an Entra token bound to an AppID | Core APIs ![GA](./assets/badges/ga.svg); Commerce ![Private preview](./assets/badges/private-preview.svg) |
 
 Sources: [Work IQ MCP overview](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/mcp/overview), [Fabric IQ MCP](https://learn.microsoft.com/en-us/fabric/iq/connectors/fabric-iq-mcp), [Foundry IQ agent connection](https://learn.microsoft.com/en-us/azure/foundry/agents/how-to/foundry-iq-connect), [Web IQ quickstart](https://learn.microsoft.com/en-us/web-iq/get-started/quickstart) and [Web IQ MCP](https://learn.microsoft.com/en-us/web-iq/integrations/mcp).
+
+> [!TIP]
+> **See pattern A running.** The [live app](./14-live-app.md) is a small pattern A: a local server reaches each IQ through the endpoint in the table above, as the right identity (Work IQ with your own sign-in, Fabric IQ and Foundry IQ with your azd identity, Web IQ with your key), and a model in your Foundry project merges the evidence into one cited answer. It adds no new capability to any IQ; it shows what the merge looks like. On 2026-12-22 it ran against the demo tenant: Fabric IQ, Foundry IQ and Web IQ answered and the answer cited them, while Work IQ's credits had run out, so the answer named that gap instead of guessing ([14](./14-live-app.md#the-page-region-by-region)).
 
 ## Pattern B: one Foundry IQ knowledge base
 
@@ -196,4 +199,4 @@ Programmatic paths.
 
 Next: [11 - Demo walkthrough](./11-demo-walkthrough.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-22*

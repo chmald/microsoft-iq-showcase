@@ -17,8 +17,7 @@
   <img src="./docs/assets/badges/offline.svg" alt="click-through: offline">
   <img src="./docs/assets/badges/one-command.svg" alt="deploy: one command">
   <img src="./docs/assets/badges/sample-data.svg" alt="data: Microsoft sample data">
-  <img src="./docs/assets/badges/live-tested-iqs.svg" alt="live-tested: Foundry IQ and Fabric IQ">
-  <img src="./docs/assets/badges/not-live-tested-iqs.svg" alt="not live-tested: Work IQ and Web IQ">
+  <img src="./docs/assets/badges/live-tested-iqs.svg" alt="live-tested: all four IQs">
   <img src="./docs/assets/badges/work-iq.svg" alt="Microsoft IQ: Work IQ">
   <img src="./docs/assets/badges/fabric-iq.svg" alt="Microsoft IQ: Fabric IQ">
   <img src="./docs/assets/badges/foundry-iq.svg" alt="Microsoft IQ: Foundry IQ">
@@ -28,7 +27,7 @@
 > [!WARNING]
 > **For testing and demonstration purposes only.** This is an independent explainer built from public Microsoft documentation and announcements, provided "as is" under the [MIT License](LICENSE). It is not official Microsoft guidance or a Microsoft product. Product names, statuses and prerequisites change quickly: every claim links to its source with a date, so check the linked page before you present. The data is fictional: the click-through is illustrative and built from Microsoft's public sample data, and the optional live deployment deploys that same sample data into **your own** tenant, where it creates billable resources.
 
-**See what Microsoft IQ is and how its four capabilities work together.** This pattern explains Microsoft IQ with diagrams first and prose second. It ships an offline, ten-step click-through that answers one business question with all four IQs, and one script that deploys the same story on Microsoft's public sample data in your own tenant. It is written for architects, technical leaders and anyone who has to explain how Work IQ, Fabric IQ, Foundry IQ and Web IQ fit together. The click-through needs no tenant, licence or network.
+**See what Microsoft IQ is and how its four capabilities work together.** This pattern explains Microsoft IQ with diagrams first and prose second. It ships an offline, ten-step click-through that answers one business question with all four IQs, one script that deploys the same story on Microsoft's public sample data in your own tenant, and a local live app that asks the four IQs that question and shows what each one returned. It is written for architects, technical leaders and anyone who has to explain how Work IQ, Fabric IQ, Foundry IQ and Web IQ fit together. The click-through needs no tenant, licence or network.
 
 ## Microsoft IQ in 60 seconds
 
@@ -96,6 +95,18 @@ Status is quoted per access path on 2026-12-18; see [10 - Working together](./do
 |---|---|---|
 | [![Plan](./docs/assets/click-through-plan.png)](./docs/assets/click-through-plan.png) | [![Fabric IQ](./docs/assets/click-through-fabric.png)](./docs/assets/click-through-fabric.png) | [![Answer](./docs/assets/click-through-answer.png)](./docs/assets/click-through-answer.png) |
 
+**Then ask the real services.** After the [live deployment](#azure-quick-start), a local page asks Work IQ, Fabric IQ, Foundry IQ and Web IQ the same question in parallel, shows each one's evidence with its sources, and has a model in your Foundry project write one cited answer ([14 - The live app](./docs/14-live-app.md)).
+
+| Step | | Action | Gate |
+|---|---|---|---|
+| **1** | <img src="./docs/assets/icons/dev-console.svg" width="28" alt=""/> | Run `./scripts/live/live-demo.ps1 -Action App`. A page opens at `http://localhost:8787/`. | ☐ Each IQ shows its state: ready, sign in, or not set up |
+| **2** | <img src="./docs/assets/icons/users.svg" width="28" alt=""/> | Choose the story, "Hammer out of stock in Seattle", and press **Ask the IQs**. | ☐ Each lane returns evidence with its source, and one cited answer appears |
+| **3** | <img src="./docs/assets/icons/policy.svg" width="28" alt=""/> | Open **Verify** and run every check. | ☐ No row fails |
+
+[![The live app asking all four IQs one question](./docs/assets/evidence/live-app-story.png)](./docs/assets/evidence/live-app-story.png)
+
+<sub>The live app on 2026-12-22 in the tested tenant: Fabric IQ and Foundry IQ answered live, and Work IQ and Web IQ said what they still need. Work IQ needs your sign-in and a billing plan, and Web IQ needs a key from its portal, so neither has answered yet.</sub>
+
 ## Documentation map
 
 All narrative documents live under `docs/`; this README is the only one at the root.
@@ -114,19 +125,20 @@ All narrative documents live under `docs/`; this README is the only one at the r
 | <img src="./docs/assets/icons/toolbox.svg" width="24" alt=""/> | [10 - Working together](./docs/10-working-together.md) | The story, two composition patterns, the integration matrix | 12 min |
 | <img src="./docs/assets/icons/users.svg" width="24" alt=""/> | [11 - Demo walkthrough](./docs/11-demo-walkthrough.md) | A presenter script and the questions you will get | 8 min |
 | <img src="./docs/assets/icons/code.svg" width="24" alt=""/> | [12 - Configuration reference](./docs/12-configuration-reference.md) | Every value you can change | 5 min |
-| <img src="./docs/assets/icons/dev-console.svg" width="24" alt=""/> | [13 - Live deployment](./docs/13-live-deployment.md) | Deploy Microsoft's sample data with one command, and what it returns | 12 min |
+| <img src="./docs/assets/icons/dev-console.svg" width="24" alt=""/> | [13 - Live deployment](./docs/13-live-deployment.md) | Deploy Microsoft's sample data with one command, set up Work IQ and Web IQ, and what it returns | 14 min |
 | <img src="./docs/assets/icons/gear.svg" width="24" alt=""/> | [13b - Manual deployment](./docs/13b-manual-deployment.md) | The same environment with plain commands and the portal | 10 min |
+| <img src="./docs/assets/icons/foundry-models.svg" width="24" alt=""/> | [14 - The live app](./docs/14-live-app.md) | Ask all four IQs one question live, what each needs, and how to retarget it | 10 min |
 
-Suggested order for a first read: 01, 10, 11, then the IQ you care about most. Planning a live demo? Add 02, 13 and the Azure quick start below.
+Suggested order for a first read: 01, 10, 11, then the IQ you care about most. Planning a live demo? Add 02, 13, 14 and the Azure quick start below.
 
-## Two ways to present
+## Three ways to present
 
-| Criteria | Offline click-through | Live on Microsoft's sample data |
-|---|---|---|
-| Needs | A browser | An Azure subscription where you are Owner, PowerShell 7, git, uv and azd, and for Fabric IQ a Fabric capacity |
-| Risk | None | Previews, quota, tenant settings, billing |
-| Proves | The concept | That the story's numbers come back from real services in your tenant |
-| **Recommendation** | **Start here** | **One command after the concept lands; stop the billing when you finish** |
+| Criteria | Offline click-through | Live on Microsoft's sample data | The live app, all four IQs |
+|---|---|---|---|
+| Needs | A browser | An Azure subscription where you are Owner, PowerShell 7, git, uv and azd, and for Fabric IQ a Fabric capacity | The deployment, plus for Work IQ a sign-in, a billing plan and three emails, and for Web IQ a key from its portal |
+| Risk | None | Previews, quota, tenant settings, billing | Work IQ and Web IQ bill per use, and the Work IQ lane shows your real mail |
+| Proves | The concept | That the story's numbers come back from real services in your tenant | That one question reaches all four IQs, and the answer cites each one |
+| **Recommendation** | **Start here** | **One command after the concept lands; stop the billing when you finish** | **Last, once the first two have landed and Work IQ and Web IQ are set up; use a test user for an audience** |
 
 ## Azure quick start
 
@@ -150,9 +162,21 @@ git check-ignore -v demo-ids.local.json
 ./scripts/live/live-demo.ps1 -Action Deploy
 ./scripts/live/live-demo.ps1 -Action Test
 
-# 5. Stop the billing when you finish.
+# 5. Optional: ask all four IQs one question. docs/14 lists every step and its gate.
+./scripts/live/live-demo.ps1 -Action WorkIqSetup   # the Work IQ Microsoft Entra app; needs a Global or Cloud Application Administrator
+#    In the Microsoft 365 admin center, Copilot, Cost management: add a spending policy that covers Work IQ for you
+./scripts/live/live-demo.ps1 -Action SignIn        # your Work IQ sign-in; add -DeviceCode without a browser
+#    Send the three seed emails in .upstream/iqdeepdive/data/workiq-fixtures/ to yourself
+./scripts/live/live-demo.ps1 -Action WebIqSetup -ShowIds   # the Web IQ account; the output includes your subscription ID
+#    At https://webiq.microsoft.ai/ connect the account by its resource ID, then create an API key
+./scripts/live/live-demo.ps1 -Action WebIqKey      # paste the key; it is checked, then saved
+./scripts/live/live-demo.ps1 -Action Test -RequireWorkIQ -RequireWebIQ   # fail unless both really answered
+./scripts/live/live-demo.ps1 -Action App           # the live app at http://localhost:8787/
+
+# 6. Stop the billing when you finish.
 ./scripts/live/live-demo.ps1 -Action Pause      # suspend the Fabric capacity
-./scripts/live/live-demo.ps1 -Action Teardown   # or delete everything
+./scripts/live/live-demo.ps1 -Action Teardown   # or delete everything the script created, including the Work IQ app and the Web IQ account
+#    Remove the Work IQ spending policy in the Microsoft 365 admin center, and manage the Web IQ key in its portal: the script cannot
 ```
 
 | What you want | Set in `demo-ids.local.json` or pass |
@@ -163,15 +187,17 @@ git check-ignore -v demo-ids.local.json
 | No Fabric at all | `-SkipFabric` |
 | Stop before provisioning, and fail the test, when the Fabric ontology or data agent is missing | `-RequireFabricIQ` on `Deploy` and `Test` |
 | Find out whether your tenant lets Fabric create an ontology and a data agent | `-Action Check -ProbeFabricIQ` (it creates and deletes two throwaway items, so it needs the workspace a first `Deploy` creates) |
+| Fail the test unless Work IQ and Web IQ really answered | `-RequireWorkIQ` and `-RequireWebIQ` on `Test` |
+| Another port for the live app, or no browser window | `-Port 8788`, `-NoBrowser` on `-Action App` |
 
 > [!NOTE]
-> The deployment above covers Foundry IQ, the Fabric lakehouse data, the ontology and the data agent. The ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2 and names the setting, unless you pass `-RequireFabricIQ`, which stops it before anything is provisioned. One gap remains in Microsoft's sample: its data agent answers from its graph and semantic model but reports its ontology source as unavailable, so that check is a warning ([04](./docs/04-testing.md#the-data-agent-and-its-ontology-source)). **Work IQ** needs three emails that you send by hand, a Microsoft 365 Copilot licence and tenant consent, and **Web IQ** needs a key from its preview. Neither is automated; [13](./docs/13-live-deployment.md) explains how to add them. If you cannot run PowerShell or azd, [13b](./docs/13b-manual-deployment.md) shows the same steps with plain commands and the portal. This pattern ships no infrastructure of its own: it runs Microsoft's templates at the pinned commits in [`scripts/live/upstream.lock.json`](./scripts/live/upstream.lock.json).
+> The deployment above covers Foundry IQ, the Fabric lakehouse data, the ontology and the data agent. The ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2 and names the setting, unless you pass `-RequireFabricIQ`, which stops it before anything is provisioned. One gap remains in Microsoft's sample: its data agent answers from its graph and semantic model but reports its ontology source as unavailable, so that check is a warning ([04](./docs/04-testing.md#the-data-agent-and-its-ontology-source)). **Work IQ** and **Web IQ** need steps that only you can do: for Work IQ a billing plan in the Microsoft 365 admin center, your sign-in and three emails you send to yourself; for Web IQ a key from its Developer Portal. Work IQ is billed per use and its credits can run out, which an administrator has to fix ([13](./docs/13-live-deployment.md#work-iq-credits)). The actions `WorkIqSetup`, `SignIn`, `WebIqSetup` and `WebIqKey` do the rest, and [14](./docs/14-live-app.md#set-up-and-run-it-step-by-step) lists every step in order, with its gate, from the first check to the clean-up. If you cannot run PowerShell or azd, [13b](./docs/13b-manual-deployment.md) shows the same steps with plain commands and the portal. This pattern ships no infrastructure of its own: it runs Microsoft's templates at the pinned commits in [`scripts/live/upstream.lock.json`](./scripts/live/upstream.lock.json).
 
 ## Live validation
 
-The deployment above was run for real on 2026-12-21 in a demo tenant (`swedencentral`, Azure AI Search Basic, an existing Fabric F4 capacity) after a full teardown, and the smoke test was run against it with `-RequireFabricIQ`. Thirteen checks passed and none failed. One is a known gap in the sample's data agent, and two need things only your own tenant has. An earlier run on 2026-12-18 had the ontology tenant setting off, and the four ontology checks were blocked. [04 - Testing](./docs/04-testing.md#live-validation) lists every row and what was fixed along the way.
+The deployment above was run for real on 2026-12-21 in a demo tenant (`swedencentral`, Azure AI Search Basic, an existing Fabric F4 capacity) after a full teardown, and the smoke test was run against it with `-RequireFabricIQ`. On 2026-12-22 the Work IQ app and the Web IQ account were created, and a person signed in to Work IQ, sent the three seed emails and made a Web IQ key. The smoke test then ran with `-RequireWorkIQ -RequireWebIQ`: 17 checks passed, none failed or were skipped, and one is a known gap in the sample's data agent. Later that day Work IQ's credits ran out, and the live app showed its lane as **Blocked** with the fix ([13](./docs/13-live-deployment.md#work-iq-credits)). An earlier run on 2026-12-18 had the ontology tenant setting off, and the four ontology checks were blocked. [04 - Testing](./docs/04-testing.md#live-validation) lists every row and what was fixed along the way.
 
-<a href="./docs/assets/evidence/live-validation.png"><img src="./docs/assets/evidence/live-validation.png" width="900" alt="Live validation result: 13 passed, 0 failed, 1 known gap, 2 not run"></a>
+<a href="./docs/assets/evidence/live-validation.png"><img src="./docs/assets/evidence/live-validation.png" width="900" alt="Live validation result: 17 passed, 0 failed, 1 known gap, 0 not run"></a>
 
 | IQ | Result on Microsoft's sample data |
 |---|---|
@@ -179,8 +205,8 @@ The deployment above was run for real on 2026-12-21 in a demo tenant (`swedencen
 | <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, lakehouse data | ✅ Passed: the hammer is at 30 available in Seattle and 106 in Tacoma, three stores do not stock it, and the suppliers' lead times are 12 and 3 days |
 | <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, ontology ![Preview](./docs/assets/badges/preview.svg) | ✅ Passed: the ontology endpoint returns the same stock numbers and lead times in natural language |
 | <img src="./docs/assets/icons/fabric-data-agent.svg" width="20" alt=""/> Fabric IQ, data agent ![Preview](./docs/assets/badges/preview.svg) | ✅ Passed from its semantic model and review graph. ⚠️ Known gap: it reports its ontology source as unavailable |
-| <img src="./docs/assets/icons/m365-people.svg" width="20" alt=""/> Work IQ | ⏳ Not run: needs a Copilot licence, tenant consent and three seeded emails |
-| <img src="./docs/assets/icons/web-globe.svg" width="20" alt=""/> Web IQ | ⏳ Not run: needs a key from the preview ![Preview](./docs/assets/badges/preview.svg) |
+| <img src="./docs/assets/icons/m365-people.svg" width="20" alt=""/> Work IQ | ✅ Passed: the gateway lists its tools and Work IQ answers the question about the three seed emails. ⚠️ Its credits ran out later that day, and the live app's lane showed **Blocked** with the fix ([13](./docs/13-live-deployment.md#work-iq-credits)) |
+| <img src="./docs/assets/icons/web-globe.svg" width="20" alt=""/> Web IQ | ✅ Passed: a web search and a news search each return three results, and every result carries a URL |
 
 ## Customize the story
 
@@ -193,13 +219,15 @@ The click-through renders from one file, `samples/click-through/scenario.js`. Ch
 
 | Path | Purpose |
 |---|---|
-| `docs/` | All narrative docs (01 to 13b), diagrams in `docs/assets/`, official icons in `docs/assets/icons/`, local status badges in `docs/assets/badges/`, live-run evidence in `docs/assets/evidence/` |
+| `docs/` | All narrative docs (01 to 14, including 13b), diagrams in `docs/assets/`, official icons in `docs/assets/icons/`, local status badges in `docs/assets/badges/`, live-run evidence in `docs/assets/evidence/` |
 | `samples/click-through/` | The offline click-through: `index.html`, `scenario.js`, `engine.js`, `app.js`, `styles.css` |
+| `samples/live-app/` | The live app: `server.py` (a local server that calls the four IQs), `index.html`, `app.js`, `styles.css` and `scenario.json` (the question and the prompt library) |
 | `scripts/` | Diagram export, doc lint and badge generation |
-| `scripts/live/` | The live deployment: `live-demo.ps1`, `smoke_test.py`, `upstream.lock.json` (pinned commits) and `expectations.json` (the facts the live test expects) |
-| `tests/` | Click-through, configuration, live-script, public-safety and doc-visual checks |
+| `scripts/live/` | The live deployment: `live-demo.ps1`, `smoke_test.py`, the shared lane code (`iq_common.py`, `iq_lanes.py`, `workiq_auth.py`), `upstream.lock.json` (pinned commits) and `expectations.json` (the facts the live test expects) |
+| `tests/` | Click-through, configuration, live-script, lane, live-app, public-safety and doc-visual checks |
 | `demo-ids.template.json` | Template for your tenant, deployment options and live identifiers; copy it to `demo-ids.local.json` |
-| `.upstream/` | Created by the live script: Microsoft's two sample repositories at the pinned commits, with the settings they generate. Gitignored |
+| `.upstream/` | Created by the live script: Microsoft's two sample repositories at the pinned commits, with the settings they generate, including the Web IQ key. Gitignored |
+| `work-iq-signin.local.json` | Created by `-Action SignIn`: which account signed in to Work IQ. It holds no token, and Git ignores it |
 | `CHANGELOG.md` | Release notes, sources and corrections |
 
 ## Distribution
@@ -218,4 +246,4 @@ Commit the repository as it is. `.gitignore` excludes populated identifiers (`de
 
 ---
 
-*Last updated: 2026-12-21*
+*Last updated: 2026-12-22*

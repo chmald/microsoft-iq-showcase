@@ -12,7 +12,7 @@
 <img src="./assets/icons/copilot-studio.svg" width="40" alt="Copilot Studio"/>
 </p>
 
-![Work IQ](./assets/badges/work-iq.svg) ![Static only](./assets/badges/static-only.svg)
+![Work IQ](./assets/badges/work-iq.svg) ![Partly live-tested](./assets/badges/partly-live-tested.svg)
 
 Work IQ gives agents live understanding of how employees work: people, collaboration and workflows across Microsoft 365 and connected systems, always trimmed to the signed-in user. This page covers what it understands, the four building blocks, every documented way to reach it with its status, identity and billing, and how it differs from calling Microsoft Graph directly. Facts were read from Microsoft Learn on 2026-12-18.
 
@@ -127,8 +127,21 @@ Work IQ trims results to the signed-in user. An empty result can mean nothing ma
 > [!TIP]
 > Official samples: [microsoft/work-iq-samples](https://github.com/microsoft/work-iq-samples) (including an interactive A2A sample) and the Work IQ episodes in the [Microsoft IQ Series](https://github.com/microsoft/iq-series).
 
+## Try it live
+
+Work IQ answers only for a signed-in user, so a live segment needs more than a deployment. The one-command script prepares the parts a script can reach; the billing plan and the emails are yours. The live app then calls the same `ask` tool that Microsoft's sample notebooks use, as you, and shows what it returned next to the other three IQs.
+
+| | Step | Where |
+|---|---|---|
+| <img src="./assets/icons/app-registrations.svg" width="24" alt=""/> | Create the Work IQ app, add billing, sign in and send the three seed emails | [13 - Set up Work IQ](./13-live-deployment.md#set-up-work-iq) |
+| <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | Ask all four IQs one question and read each lane's evidence | [14 - The live app](./14-live-app.md) |
+| <img src="./assets/icons/policy.svg" width="24" alt=""/> | Prove the lane answers | `./scripts/live/live-demo.ps1 -Action Test -Only work -RequireWorkIQ` |
+
+> [!NOTE]
+> **Status on 2026-12-22.** The Work IQ app and its tenant-wide consent were created in the test tenant. With a billing path, a sign-in and the three seed emails in place, `-Action Test -RequireWorkIQ` passed both Work IQ checks: the gateway listed its tools, including `ask`, and Work IQ answered the question about the seed emails. Later the same day Work IQ's credits ran out and the live app's lane said **Blocked**, so check the allowance before you present ([13 - Work IQ credits](./13-live-deployment.md#work-iq-credits)). The explainer above comes from Microsoft Learn, read on 2026-12-18; the live results are in [04 - Testing](./04-testing.md#live-validation).
+
 ---
 
 Next: [07 - Fabric IQ](./07-fabric-iq.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-22*

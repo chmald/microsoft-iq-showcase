@@ -85,6 +85,7 @@ Check these by hand; the script's `Check` does it for you. Replace the placehold
 | **6** | <img src="./assets/icons/ai-search.svg" width="28" alt=""/> | Seed the IQ Series sample into the same Search service. | ☐ "Seeding complete: 194 documents" |
 | **7** | <img src="./assets/icons/file.svg" width="28" alt=""/> | Write the cookbook settings. | ☐ Each Foundry IQ episode has a `.env` |
 | **8** | <img src="./assets/icons/policy.svg" width="28" alt=""/> | Verify. | ☐ The smoke test passes, or the notebooks answer |
+| **9** | <img src="./assets/icons/m365-people.svg" width="28" alt=""/> | Optional: set up Work IQ and Web IQ for the live app. | ☐ `smoke_test.py --only work` and `--only web` pass |
 
 ### Step 1: fetch the pinned sources
 
@@ -222,6 +223,31 @@ cd ../iqdeepdive
 | Foundry IQ answers | Open `notebooks/foundryiq-mcp.ipynb` and ask the role question from [13](./13-live-deployment.md#what-the-live-data-returns) |
 | Fabric IQ answers | Open `notebooks/fabriciq-ontology-mcp.ipynb` and ask the hammer stock and supplier questions |
 
+### Step 9: Work IQ and Web IQ (optional)
+
+Microsoft's sample does not deploy these two for the live app, so this step is yours. The script does the same with `-Action WorkIqSetup`, `-Action SignIn`, `-Action WebIqSetup` and `-Action WebIqKey`; [13](./13-live-deployment.md#set-up-work-iq) explains why each one is needed and what it costs.
+
+```powershell
+# Work IQ, from .upstream/iqdeepdive after step 5. The identity needs the Global Administrator or Cloud Application
+# Administrator role. The sample's script tries the Azure CLI first and then azd, so Phase 0 matters here.
+.\.venv\Scripts\python infra\create-workiq-entra.py --apply           # use .venv/bin/python elsewhere
+.\.venv\Scripts\python ..\..\scripts\live\workiq_auth.py --env-file .env   # sign in once as yourself; add --device-code without a browser
+
+# Web IQ, the account (Microsoft Learn: "Deploy with the Azure CLI")
+az provider register --namespace Microsoft.WebIQ --wait --subscription <SUBSCRIPTION_ID>
+$account = @{ location = "global"; kind = "WebIQ.Grounding"; sku = @{ name = "G3" }; properties = @{ statisticsEnabled = $false } } | ConvertTo-Json -Depth 10 -Compress
+az resource create --subscription <SUBSCRIPTION_ID> --resource-group <RESOURCE_GROUP> --name <ACCOUNT_NAME> `
+  --resource-type "Microsoft.WebIQ/accounts" --api-version 2026-06-01-preview --is-full-object --properties $account
+```
+
+| Still done in a portal | Where |
+|---|---|
+| A billing path for Work IQ | Microsoft 365 admin center: Copilot, Cost management. Select an Azure subscription and add a spending policy that includes Work IQ for your user |
+| The three seed emails | Send them to yourself from Outlook ([13](./13-live-deployment.md#seed-the-work-iq-mailbox)) |
+| The Web IQ key | `https://webiq.microsoft.ai/`: connect the account by its resource ID, then Profile Management, Authentication, Create API Key. Add it to `.env` as `WEB_IQ_KEY` and keep that file out of Git |
+
+Then run `smoke_test.py --env-file .env --only work` and `--only web`. If Web IQ answers "not enabled for your subscription" when you create the account, it has to be enabled for the subscription first; ask your Microsoft account representative.
+
 ## Path B: portal-only quickstarts
 
 If you cannot run any tooling, or want one small segment, Microsoft publishes portal-based quickstarts with their own sample data. They are smaller than the full sample, so the numbers in this pattern's click-through will not appear.
@@ -247,4 +273,4 @@ Delete the `ContosoDIYWorkspace` workspace in the Fabric portal (Workspace setti
 
 Next: [README](../README.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-22*

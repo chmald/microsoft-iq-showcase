@@ -15,21 +15,26 @@
   point at another tenant) is never used.
 
   Actions
-    Plan      Print the resolved settings and the steps. Makes no network calls.
-    Check     Read-only preflight: tools, identity, subscription, roles, quota, Fabric, Work IQ readiness.
-              With -ProbeFabricIQ it also creates and deletes a throwaway Fabric item to learn whether
-              ontologies and data agents can be created in your workspace.
-    Deploy    Check, fetch the pinned sources, provision, seed, write settings, record outputs.
-    Test      Run the live smoke test (Foundry IQ and Fabric IQ) against the deployed environment.
-    Pause     Suspend the Fabric capacity (stops its hourly billing).
-    Resume    Resume the Fabric capacity.
-    Teardown  Delete the Fabric workspace the sample created, then every Azure resource (azd down --purge).
+    Plan         Print the resolved settings and the steps. Makes no network calls.
+    Check        Read-only preflight: tools, identity, subscription, roles, quota, Fabric, Work IQ and Web IQ readiness.
+                 With -ProbeFabricIQ it also creates and deletes a throwaway Fabric item to learn whether
+                 ontologies and data agents can be created in your workspace.
+    Deploy       Check, fetch the pinned sources, provision, seed, write settings, record outputs.
+    Test         Run the live smoke test (Foundry IQ, Fabric IQ, Work IQ and Web IQ) against the deployed environment.
+    App          Start the live app: one local web page that asks all four IQs one question and shows their answers.
+    WorkIqSetup  Create or reuse the Microsoft Entra app that Work IQ needs, with tenant-wide consent (Global Administrator).
+    SignIn       Sign in to Work IQ once and keep the sign-in for the app and the smoke test.
+    WebIqSetup   Register the Web IQ resource provider and create the Web IQ account in the demo resource group.
+    WebIqKey     Save a Web IQ API key (prompted, never echoed) in the sample's git-ignored .env and check that it works.
+    Pause        Suspend the Fabric capacity (stops its hourly billing).
+    Resume       Resume the Fabric capacity.
+    Teardown     Delete the Fabric workspace the sample created and the Work IQ Entra app this script created, then every Azure resource (azd down --purge).
 
 .PARAMETER IdsFile
   Path to the identifiers file. Defaults to demo-ids.local.json in the repository root.
 
 .PARAMETER Only
-  Test only: limit the smoke test to one area (all, foundry or fabric).
+  Test only: limit the smoke test to one area (all, foundry, fabric, work or web).
 
 .PARAMETER SkipFabric
   Do not create or use Fabric items, whatever the identifiers file says.
@@ -44,9 +49,24 @@
   Treat the Fabric IQ items (ontology and data agent) as required. Deploy stops before provisioning when Fabric will not
   create an ontology or a data agent in this tenant, and Test fails instead of skipping any Fabric check it cannot run.
 
+.PARAMETER RequireWorkIQ
+  Test only: fail, instead of skipping, every Work IQ check that cannot run (no Work IQ app, or nobody has signed in).
+
+.PARAMETER RequireWebIQ
+  Test only: fail, instead of skipping, every Web IQ check that cannot run (no WEB_IQ_KEY).
+
 .PARAMETER ProbeFabricIQ
   Check only: create and delete a throwaway ontology and data agent in the demo workspace to see whether the tenant allows them.
   Deploy does the same once its workspace exists, which is the case with an existing Fabric capacity.
+
+.PARAMETER DeviceCode
+  SignIn only: sign in with a code you type at a Microsoft page instead of a browser window, for a machine without a browser.
+
+.PARAMETER Port
+  App only: the local port (default 8787; 0 picks a free one).
+
+.PARAMETER NoBrowser
+  App only: do not open the page in the default browser.
 
 .PARAMETER Force
   Teardown only: skip the typed confirmation.
@@ -56,23 +76,31 @@
 
 .EXAMPLE
   ./scripts/live/live-demo.ps1 -Action Deploy
+
+.EXAMPLE
+  ./scripts/live/live-demo.ps1 -Action App
 #>
 [CmdletBinding()]
 param(
     [Parameter(Mandatory, Position = 0)]
-    [ValidateSet('Plan', 'Check', 'Deploy', 'Test', 'Pause', 'Resume', 'Teardown')]
+    [ValidateSet('Plan', 'Check', 'Deploy', 'Test', 'App', 'WorkIqSetup', 'SignIn', 'WebIqSetup', 'WebIqKey', 'Pause', 'Resume', 'Teardown')]
     [string]$Action,
 
     [string]$IdsFile,
 
-    [ValidateSet('all', 'foundry', 'fabric')]
+    [ValidateSet('all', 'foundry', 'fabric', 'work', 'web')]
     [string]$Only = 'all',
 
     [switch]$SkipFabric,
     [switch]$SkipIqSeries,
     [switch]$ShowIds,
     [switch]$RequireFabricIQ,
+    [switch]$RequireWorkIQ,
+    [switch]$RequireWebIQ,
     [switch]$ProbeFabricIQ,
+    [switch]$DeviceCode,
+    [ValidateRange(0, 65535)][int]$Port = 8787,
+    [switch]$NoBrowser,
     [switch]$Force
 )
 
@@ -95,6 +123,8 @@ $FabricScope = 'https://api.fabric.microsoft.com/.default'
 $GraphBase = 'https://graph.microsoft.com/v1.0'
 $GraphScope = 'https://graph.microsoft.com/.default'
 $CapacityApi = '2023-11-01'
+$WebIqApi = '2026-06-01-preview'
+$WorkIqSignInRecord = Join-Path $Root 'work-iq-signin.local.json'
 $GuidPattern = '[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}'
 
 $script:Results = [System.Collections.Generic.List[object]]::new()
@@ -193,8 +223,14 @@ function Read-Config {
     if ($RequireFabricIQ -and $cfg.FabricMode -eq 'none') {
         throw '-RequireFabricIQ needs Fabric items: remove -SkipFabric, or set deployment.fabric to create or existing.'
     }
-    if ($RequireFabricIQ -and $Only -eq 'foundry') {
-        throw '-RequireFabricIQ cannot be combined with -Only foundry, which never looks at Fabric.'
+    if ($RequireFabricIQ -and $Only -in 'foundry', 'work', 'web') {
+        throw "-RequireFabricIQ cannot be combined with -Only $Only, which never looks at Fabric."
+    }
+    if ($RequireWorkIQ -and $Only -in 'foundry', 'fabric', 'web') {
+        throw "-RequireWorkIQ cannot be combined with -Only $Only, which never looks at Work IQ."
+    }
+    if ($RequireWebIQ -and $Only -in 'foundry', 'fabric', 'work') {
+        throw "-RequireWebIQ cannot be combined with -Only $Only, which never looks at Web IQ."
     }
     if ($cfg.FabricMode -eq 'existing' -and (-not $cfg.FabricCapacity -or -not $cfg.FabricCapacityRg)) {
         throw "deployment.fabric is 'existing': set deployment.fabricCapacityName and deployment.fabricCapacityResourceGroup."
@@ -625,7 +661,7 @@ function Test-WorkIqReadiness {
         $lic = Invoke-Api "$GraphBase/me/licenseDetails?`$select=skuPartNumber" $GraphScope
         if ($lic.Status -eq 200) {
             $copilot = @($lic.Body.value | Where-Object { $_.skuPartNumber -match 'COPILOT' })
-            Add-Result $areaName 'Microsoft 365 Copilot license' 'INFO' $(if ($copilot) { 'assigned' } else { 'not assigned to this account (needed to run the Work IQ lane live)' })
+            Add-Result $areaName 'Microsoft 365 Copilot license' 'INFO' $(if ($copilot) { 'assigned' } else { 'not assigned (not needed when the tenant pays for Work IQ per use with Copilot credits)' })
         } else { Add-Result $areaName 'Microsoft 365 Copilot license' 'INFO' "could not be read (HTTP $($lic.Status))" }
     }
     & $probe 'Entra roles' {
@@ -636,7 +672,18 @@ function Test-WorkIqReadiness {
         } else { Add-Result $areaName 'Entra roles' 'INFO' "could not be read (HTTP $($roles.Status))" }
     }
     $dotenv = Read-DotEnv (Join-Path $DeepDive '.env')
-    Add-Result 'Web IQ (optional)' 'WEB_IQ_KEY' 'INFO' $(if ($dotenv.Contains('WEB_IQ_KEY') -and $dotenv['WEB_IQ_KEY']) { 'present in the sample .env' } else { 'not set (Web IQ needs a key from the Web IQ preview portal)' })
+    Add-Result $areaName 'Work IQ app' 'INFO' $(if ($dotenv['WORK_IQ_SEARCH_ENTRA_APP_ID']) { 'created (WORK_IQ_SEARCH_ENTRA_APP_ID is set)' } else { 'not created yet: run -Action WorkIqSetup' })
+    Add-Result $areaName 'Work IQ sign-in' 'INFO' $(if (Test-Path $WorkIqSignInRecord) { 'saved (-Action Test and -Action App sign in silently)' } else { 'not saved yet: run -Action SignIn' })
+
+    $webArea = 'Web IQ (optional)'
+    & { try {
+        $sub = $Cfg.SubscriptionId
+        $provider = Invoke-Api "$ArmBase/subscriptions/$sub/providers/Microsoft.WebIQ?api-version=2021-04-01" $ArmScope
+        Add-Result $webArea 'Microsoft.WebIQ provider' 'INFO' $(if ($provider.Status -eq 200) { $provider.Body.registrationState } else { "could not be read (HTTP $($provider.Status))" })
+        $account = Invoke-Api "$ArmBase/subscriptions/$sub/resourceGroups/$($Cfg.ResourceGroup)/providers/Microsoft.WebIQ/accounts/$(Get-WebIqAccountName)?api-version=$WebIqApi" $ArmScope
+        Add-Result $webArea 'Web IQ account' 'INFO' $(if ($account.Status -eq 200) { "present ($(Get-WebIqAccountName))" } else { 'not created: run -Action WebIqSetup (it needs a paid subscription that Web IQ is enabled for)' })
+    } catch { Add-Result $webArea 'Web IQ account' 'INFO' "could not be checked: $($_.Exception.Message.Split("`n")[0])" } }
+    Add-Result $webArea 'WEB_IQ_KEY' 'INFO' $(if ($dotenv.Contains('WEB_IQ_KEY') -and $dotenv['WEB_IQ_KEY']) { 'present in the sample .env' } else { 'not set: create a key in the Web IQ Developer Portal, then run -Action WebIqKey' })
 }
 
 function Invoke-Check {
@@ -981,7 +1028,7 @@ function Invoke-Test {
     $python = Get-VenvPython $DeepDive
     if (-not (Test-Path $python)) { throw 'The sample environment is missing. Run -Action Deploy first.' }
     $null = Get-Identity
-    if ($Cfg.FabricMode -ne 'none' -and $Only -ne 'foundry') {
+    if ($Cfg.FabricMode -ne 'none' -and $Only -in 'all', 'fabric') {
         $target = Get-CapacityTarget
         if ($target) {
             $state = (Get-ArmCapacity $target).Body.properties.state
@@ -997,15 +1044,184 @@ function Invoke-Test {
     $env:PYTHONUTF8 = '1'
     $smoke = @('--env-file', (Join-Path $DeepDive '.env'), '--only', $Only, '--json-out', $report)
     if ($RequireFabricIQ) { $smoke += '--require-fabric-iq' }
+    if ($RequireWorkIQ) { $smoke += '--require-work-iq' }
+    if ($RequireWebIQ) { $smoke += '--require-web-iq' }
     & $python (Join-Path $PSScriptRoot 'smoke_test.py') @smoke
     if ($LASTEXITCODE -ne 0) { throw "The live smoke test reported failures (exit $LASTEXITCODE). Report: $report" }
     Write-Host "`nSmoke test report: $report" -ForegroundColor Green
 }
 
+# ----------------------------------------------------------------------------------------------
+# Work IQ, Web IQ and the live app
+# ----------------------------------------------------------------------------------------------
+function Get-SamplePython {
+    $python = Get-VenvPython $DeepDive
+    if (-not (Test-Path $python)) { throw 'The sample environment is missing. Run -Action Deploy first.' }
+    $python
+}
+
+function Get-WebIqAccountName {
+    # Account names are global; a hash of the subscription keeps the name stable for you and unlikely to collide.
+    $hash = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Text.Encoding]::UTF8.GetBytes($Cfg.SubscriptionId))).Substring(0, 10).ToLowerInvariant()
+    "webiq$hash"
+}
+
+function Invoke-WorkIqSetup {
+    $python = Get-SamplePython
+    $null = Get-Identity
+    $envFile = Join-Path $DeepDive '.env'
+    $missing = @('AZURE_TENANT_ID', 'SEARCH_SERVICE_PRINCIPAL_ID', 'AZURE_AI_SEARCH_SERVICE_NAME') | Where-Object { -not (Read-DotEnv $envFile)[$_] }
+    if ($missing) { throw "The sample settings lack $($missing -join ', '). Run -Action Deploy first." }
+    Write-Step 'Create or reuse the Work IQ Microsoft Entra app'
+    Write-Note "runs the sample's own infra/create-workiq-entra.py as you (azd); it needs the Global Administrator or Cloud Application Administrator role"
+    # The script tries the Azure CLI first, and the ambient az login may belong to another tenant, so give it an empty Azure CLI profile.
+    $profileDir = Join-Path ([IO.Path]::GetTempPath()) ('iq-showcase-az-' + [guid]::NewGuid().ToString('N'))
+    New-Item -ItemType Directory -Path $profileDir | Out-Null
+    $env:AZURE_CONFIG_DIR = $profileDir
+    $env:PYTHONUTF8 = '1'
+    Push-Location $DeepDive
+    try {
+        & $python 'infra/create-workiq-entra.py' --apply 2>&1 | ForEach-Object { Write-Note ([string]$_) }
+        if ($LASTEXITCODE -ne 0) {
+            throw 'create-workiq-entra.py failed (see above). The identity needs the Cloud Application Administrator role, or the Graph permissions Application.ReadWrite.All, DelegatedPermissionGrant.ReadWrite.All and Directory.Read.All.'
+        }
+    } finally {
+        Pop-Location
+        Remove-Item Env:AZURE_CONFIG_DIR -ErrorAction SilentlyContinue
+        Remove-Item -Recurse -Force $profileDir -ErrorAction SilentlyContinue
+    }
+    $appId = (Read-DotEnv $envFile)['WORK_IQ_SEARCH_ENTRA_APP_ID']
+    if (-not $appId) { throw 'The setup finished, but WORK_IQ_SEARCH_ENTRA_APP_ID is not in the sample settings.' }
+    Write-Host "`nWork IQ app ready ($(Hide-Id $appId)); tenant-wide consent for WorkIQAgent.Ask is in place." -ForegroundColor Green
+    Write-Host 'Next: ./scripts/live/live-demo.ps1 -Action SignIn'
+    Write-Host 'Work IQ is billed per use. Before it answers, a Global Administrator must also set up usage-based billing: see docs/13-live-deployment.md, section Work IQ.' -ForegroundColor Yellow
+}
+
+function Invoke-SignIn {
+    $python = Get-SamplePython
+    $env:PYTHONUTF8 = '1'
+    $arguments = @((Join-Path $PSScriptRoot 'workiq_auth.py'), '--env-file', (Join-Path $DeepDive '.env'))
+    if ($DeviceCode) { $arguments += '--device-code' }
+    & $python @arguments
+    if ($LASTEXITCODE -ne 0) { throw "The Work IQ sign-in did not complete (exit $LASTEXITCODE)." }
+}
+
+function Invoke-WebIqSetup {
+    $null = Get-Identity
+    $sub, $group, $name = $Cfg.SubscriptionId, $Cfg.ResourceGroup, (Get-WebIqAccountName)
+    Write-Step 'Check the resource group'
+    $rg = Invoke-Api "$ArmBase/subscriptions/$sub/resourcegroups/$group`?api-version=2021-04-01" $ArmScope
+    if ($rg.Status -ne 200) { throw "Resource group '$group' was not found (HTTP $($rg.Status)). Run -Action Deploy first." }
+
+    Write-Step 'Register the Microsoft.WebIQ resource provider'
+    $providerUri = "$ArmBase/subscriptions/$sub/providers/Microsoft.WebIQ"
+    $state = (Invoke-Api "$providerUri`?api-version=2021-04-01" $ArmScope).Body.registrationState
+    if ($state -ne 'Registered') {
+        $null = Invoke-Api "$providerUri/register?api-version=2021-04-01" $ArmScope 'POST'
+        for ($i = 0; $i -lt 36 -and $state -ne 'Registered'; $i++) {
+            Start-Sleep -Seconds 5
+            $state = (Invoke-Api "$providerUri`?api-version=2021-04-01" $ArmScope).Body.registrationState
+        }
+    }
+    if ($state -ne 'Registered') { throw "The Microsoft.WebIQ provider is '$state' after three minutes. Run this action again." }
+    Write-Note 'provider registered'
+
+    Write-Step "Create the Web IQ account '$name'"
+    $uri = "$ArmBase/subscriptions/$sub/resourceGroups/$group/providers/Microsoft.WebIQ/accounts/$name`?api-version=$WebIqApi"
+    $account = Invoke-Api $uri $ArmScope
+    if ($account.Status -eq 200) {
+        Write-Note 'the account already exists'
+    } else {
+        $put = Invoke-Api $uri $ArmScope 'PUT' @{ location = 'global'; kind = 'WebIQ.Grounding'; sku = @{ name = 'G3' }; properties = @{ statisticsEnabled = $false } }
+        if ($put.Status -notin 200, 201, 202) {
+            $text = Get-ErrorText $put
+            if ($text -match '(?i)not (been )?enabled|isn.t enabled|not allowed|feature') {
+                throw "Web IQ is not enabled for this subscription (HTTP $($put.Status)): $text`nWeb IQ must be enabled for a subscription before an account can be created, and it needs a paid subscription (Azure credits do not work). Ask your Microsoft account representative to enable it, then run this action again."
+            }
+            throw "Creating the Web IQ account failed (HTTP $($put.Status)): $text"
+        }
+        for ($i = 0; $i -lt 36; $i++) {
+            $account = Invoke-Api $uri $ArmScope
+            $provisioning = if ($account.Status -eq 200 -and $account.Body.PSObject.Properties['properties']) { $account.Body.properties.provisioningState } else { '' }
+            if ($provisioning -in 'Succeeded', 'Failed', 'Canceled') { break }
+            Start-Sleep -Seconds 5
+        }
+        if ($account.Status -ne 200 -or ($provisioning -and $provisioning -ne 'Succeeded')) { throw "The Web IQ account did not reach Succeeded (state: $provisioning)." }
+        Write-Note 'account created'
+    }
+    Write-Host "`nWeb IQ account '$name' is ready in resource group '$group'." -ForegroundColor Green
+    Write-Host 'Two steps remain, both in the Web IQ Developer Portal (they have no API):'
+    Write-Host '  1. Sign in at https://webiq.microsoft.ai/ and connect the account by its resource ID (copy it from the Azure portal: the account > Properties).'
+    Write-Host '  2. In Profile Management > Authentication, create an API key, then run: ./scripts/live/live-demo.ps1 -Action WebIqKey'
+    if ($ShowIds) { Write-Host "Resource ID: /subscriptions/$sub/resourceGroups/$group/providers/Microsoft.WebIQ/accounts/$name" }
+}
+
+function Invoke-WebIqKey {
+    $key = $env:WEB_IQ_KEY
+    if (-not $key) {
+        $secure = Read-Host 'Paste the Web IQ API key (the input is hidden)' -AsSecureString
+        $key = [System.Net.NetworkCredential]::new('', $secure).Password
+    }
+    $key = $key.Trim()
+    if (-not $key) { throw 'No key was entered.' }
+    Write-Step 'Check the key with one Web IQ search'
+    $request = @{
+        Uri = 'https://api.microsoft.ai/v3/search/web'; Method = 'POST'; SkipHttpErrorCheck = $true; StatusCodeVariable = 'status'
+        Headers = @{ 'x-apikey' = $key }; ContentType = 'application/json'
+        Body = (@{ query = 'Microsoft Foundry IQ'; maxResults = 1; contentFormat = 'passage'; maxLength = 200 } | ConvertTo-Json -Compress)
+    }
+    $status = 0
+    $response = Invoke-RestMethod @request
+    if ($status -ne 200) {
+        $detail = if ($response -and $response.PSObject.Properties['userMessage']) { $response.userMessage } else { 'no details' }
+        throw "Web IQ answered HTTP $status for this key ($detail). The key was not saved. Check that it is current and that its profile may call Web IQ."
+    }
+    $count = @($response.webResults).Count
+    Merge-DotEnv (Join-Path $DeepDive '.env') ([ordered]@{ WEB_IQ_KEY = $key })
+    Write-Host "`nThe key works ($count result) and is saved as WEB_IQ_KEY in the sample's git-ignored .env." -ForegroundColor Green
+    Write-Host 'Next: ./scripts/live/live-demo.ps1 -Action Test -Only web'
+}
+
+function Invoke-App {
+    $python = Get-SamplePython
+    $null = Get-Identity
+    if ($Cfg.FabricMode -ne 'none') {
+        try {
+            $target = Get-CapacityTarget
+            $state = if ($target) { (Get-ArmCapacity $target).Body.properties.state } else { '' }
+            if ($state -and $state -ne 'Active') { Write-Host "The Fabric capacity is $state, so the Fabric IQ lane will not answer. Run -Action Resume first." -ForegroundColor Yellow }
+        } catch { Write-Note "could not read the Fabric capacity state: $($_.Exception.Message.Split("`n")[0])" }
+    }
+    $env:PYTHONUTF8 = '1'
+    $arguments = @((Join-Path $Root 'samples/live-app/server.py'), '--env-file', (Join-Path $DeepDive '.env'), '--port', "$Port")
+    if (-not $NoBrowser) { $arguments += '--open' }
+    & $python @arguments
+    if ($LASTEXITCODE -ne 0) { throw "The live app stopped with exit code $LASTEXITCODE." }
+}
+
+function Remove-WorkIqApp {
+    $envFile = Join-Path $DeepDive '.env'
+    $appId = (Read-DotEnv $envFile)['WORK_IQ_SEARCH_ENTRA_APP_ID']
+    if (-not $appId) { return }
+    Write-Step 'Delete the Work IQ Microsoft Entra app created by -Action WorkIqSetup'
+    $app = Invoke-Api "$GraphBase/applications(appId='$appId')?`$select=id,displayName" $GraphScope
+    if ($app.Status -eq 200 -and $app.Body.displayName -like 'IQDeepDive-WorkIQ-*') {
+        $del = Invoke-Api "$GraphBase/applications/$($app.Body.id)" $GraphScope 'DELETE'
+        Write-Note "app '$($app.Body.displayName)' delete returned HTTP $($del.Status)"
+    } elseif ($app.Status -eq 404) {
+        Write-Note 'the app is already deleted'
+    } else {
+        Write-Host "Skipped: application $(Hide-Id $appId) was not found by its generated name (HTTP $($app.Status)); delete it in Microsoft Entra if it is yours." -ForegroundColor Yellow
+        return
+    }
+    Remove-DotEnvKeys $envFile @('WORK_IQ_SEARCH_ENTRA_APP_ID', 'WORK_IQ_SEARCH_ENTRA_TENANT_ID', 'WORK_IQ_SEARCH_FEDERATED_CREDENTIAL_ID')
+    Remove-Item $WorkIqSignInRecord -ErrorAction SilentlyContinue
+}
+
 function Invoke-Teardown {
     if (-not (Test-Path $DeepDive)) { throw 'Nothing to tear down: the sample sources have not been fetched.' }
     $null = Get-Identity
-    Write-Host "This permanently deletes everything in azd environment '$($Cfg.EnvName)': resource group '$($Cfg.ResourceGroup)' (purged) and the Fabric workspace the sample created." -ForegroundColor Yellow
+    Write-Host "This permanently deletes everything in azd environment '$($Cfg.EnvName)': resource group '$($Cfg.ResourceGroup)' (purged, with the Web IQ account in it), the Fabric workspace the sample created and the Work IQ Microsoft Entra app that -Action WorkIqSetup created." -ForegroundColor Yellow
     if (-not $Force) {
         $answer = Read-Host "Type the environment name '$($Cfg.EnvName)' to continue"
         if ($answer -ne $Cfg.EnvName) { throw 'Cancelled.' }
@@ -1027,6 +1243,8 @@ function Invoke-Teardown {
             Write-Host "Skipped: workspace $(Hide-Id $dotenv['FABRIC_WORKSPACE_ID']) is not named '$expected' (HTTP $($ws.Status)); delete it in the Fabric portal if it is yours." -ForegroundColor Yellow
         }
     }
+
+    Remove-WorkIqApp
 
     Write-Step 'Delete the Azure resources (azd down --purge)'
     $env:AZD_SKIP_UPDATE_CHECK = 'true'
@@ -1070,6 +1288,11 @@ function Show-Plan {
         'Make sure the Fabric capacity is running and has a workspace (Fabric only)', 'Configure the azd environment',
         'azd provision (Azure resources, knowledge bases, Fabric items)',
         'Seed the IQ Series sample and write cookbook settings', 'Record outputs in the identifiers file') | ForEach-Object -Begin { $i = 1 } -Process { Write-Host ("    {0}. {1}" -f $i++, $_) }
+    Write-Host '  Then, optionally (each is its own action)'
+    @('-Action Test            run the live smoke test', '-Action App             open the live app, one question to all four IQs',
+        '-Action WorkIqSetup     create the Work IQ Microsoft Entra app (Global Administrator)', '-Action SignIn          sign in to Work IQ once',
+        '-Action WebIqSetup      create the Web IQ account (needs a paid subscription Web IQ is enabled for)',
+        '-Action WebIqKey        save a Web IQ API key') | ForEach-Object { Write-Host "    $_" }
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -1083,6 +1306,11 @@ try {
         'Check'    { if (-not (Invoke-Check)) { exit 1 } }
         'Deploy'   { Invoke-Deploy }
         'Test'     { Invoke-Test }
+        'App'      { Invoke-App }
+        'WorkIqSetup' { Invoke-WorkIqSetup }
+        'SignIn'   { Invoke-SignIn }
+        'WebIqSetup' { Invoke-WebIqSetup }
+        'WebIqKey' { Invoke-WebIqKey }
         'Pause'    { $null = Get-Identity; Set-CapacityState 'suspend' }
         'Resume'   { $null = Get-Identity; Set-CapacityState 'resume' }
         'Teardown' { Invoke-Teardown }

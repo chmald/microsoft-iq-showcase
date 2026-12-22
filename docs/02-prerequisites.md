@@ -22,16 +22,17 @@ The offline click-through needs a browser and nothing else. Live segments, where
 |---|---|---|
 | <img src="./assets/icons/file.svg" width="24" alt=""/> | Offline click-through | A browser. No tenant, no network, no licences |
 | <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | Deploy Microsoft's sample data ([13](./13-live-deployment.md)) | PowerShell 7, git, uv and the Azure Developer CLI; an Azure subscription where you are Owner; model quota; for Fabric IQ a Fabric capacity |
-| <img src="./assets/icons/m365-people.svg" width="24" alt=""/> | Work IQ live | A Microsoft 365 tenant, delegated sign-in, admin enablement and consent, usage-based billing |
+| <img src="./assets/icons/m365-people.svg" width="24" alt=""/> | Work IQ live | A Microsoft 365 tenant, a delegated sign-in through a Work IQ app you create, admin consent, and usage-based billing (or a Copilot licence) |
 | <img src="./assets/icons/fabric.svg" width="24" alt=""/> | Fabric IQ live | A paid Fabric capacity (F2 or higher) for ontologies and data agents, tenant settings, Read and Build on the semantic model |
 | <img src="./assets/icons/foundry-iq.svg" width="24" alt=""/> | Foundry IQ live | An Azure subscription and an Azure AI Search service; a Microsoft Foundry project and a model deployment when you connect agents or want model-assisted retrieval |
-| <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Web IQ live | A paid Azure subscription (credits do not work), a Web IQ resource and an AppID |
+| <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Web IQ live | A paid Azure subscription (credits do not work) that Web IQ is enabled for, a Web IQ account and an API key from the Web IQ Developer Portal |
+| <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | The live app, all four IQs ([14](./14-live-app.md)) | The deployment above, plus the Work IQ and Web IQ rows of this table. The app starts with only Foundry IQ and Fabric IQ ready and tells you what the other two still need |
 
 > [!TIP]
 > Rehearse offline first. The click-through shows every step of the story with illustrative data, so you can decide which IQs are worth the effort of a live segment.
 
 > [!NOTE]
-> Do not collect these by hand. `./scripts/live/live-demo.ps1 -Action Check` is a read-only preflight that tests your tools, your sign-in, your subscription roles, resource providers, model quota and Fabric capacity in one pass, and reports Work IQ readiness as information. [13 - Live deployment](./13-live-deployment.md) explains the rows.
+> Do not collect these by hand. `./scripts/live/live-demo.ps1 -Action Check` is a read-only preflight that tests your tools, your sign-in, your subscription roles, resource providers, model quota and Fabric capacity in one pass, and reports Work IQ and Web IQ readiness (the Work IQ app and sign-in, the Web IQ provider, account and key) as information. [13 - Live deployment](./13-live-deployment.md) explains the rows.
 
 ## Prerequisites map
 
@@ -52,8 +53,8 @@ These apply only if you run `live-demo.ps1`. The script checks every row, so tre
 | <img src="./assets/icons/foundry-models.svg" width="24" alt=""/> | Quota for `gpt-5.4` (50) and `text-embedding-3-large` (30), Global Standard, in the region you choose | The template deploys both with those capacities | `Quota` rows read your free quota |
 | <img src="./assets/icons/resource-group.svg" width="24" alt=""/> | The resource providers `Microsoft.CognitiveServices`, `Microsoft.Search`, `Microsoft.Storage`, `Microsoft.OperationalInsights`, `Microsoft.Insights` and, for Fabric, `Microsoft.Fabric` | Azure registers a provider on first use if your role allows it, but a policy can block that | `Providers` rows |
 | <img src="./assets/icons/fabric.svg" width="24" alt=""/> | Fabric IQ only: a Fabric or Power BI licence, Fabric APIs enabled for your account, and either permission to create an F2 capacity or an existing capacity you administer | The sample creates a workspace on the capacity and loads a lakehouse | `Fabric` rows |
-| <img src="./assets/icons/m365-people.svg" width="24" alt=""/> | Work IQ only: a Microsoft 365 Copilot licence, Work IQ enabled in the tenant by a Global Administrator, and the three seed emails in a mailbox | Work IQ answers from the signed-in user's own data | `Work IQ (optional)` rows are information only. The deployment never enables Work IQ |
-| <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Web IQ only: a key from the Web IQ preview ![Preview](./assets/badges/preview.svg) | Web IQ answers from the live web | `Web IQ (optional)` row is information only |
+| <img src="./assets/icons/m365-people.svg" width="24" alt=""/> | Work IQ only: the Work IQ Microsoft Entra app (a Global Administrator or Cloud Application Administrator creates it), a billing path (usage-based billing in the Microsoft 365 admin center, or a Microsoft 365 Copilot licence), your own sign-in through that app, and the three seed emails in your mailbox | Work IQ answers only as a signed-in user, from that user's own data, and it is billed per use. The azd identity cannot call it | `Work IQ (optional)` rows are information only. `-Action WorkIqSetup` and `-Action SignIn` do the parts a script can; the billing path and the emails are yours |
+| <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Web IQ only: a paid Azure subscription that Web IQ is enabled for, a Web IQ account in the resource group, and an API key from the Web IQ Developer Portal ![Preview](./assets/badges/preview.svg) | Web IQ answers from the live web and is billed per call | `Web IQ (optional)` rows are information only. `-Action WebIqSetup` creates the account and `-Action WebIqKey` saves the key; the portal steps are yours |
 
 > [!IMPORTANT]
 > Check the tenant, not just the subscription. A subscription can be visible to more than one account, and the Azure CLI keeps one ambient account that changes whenever you sign in elsewhere. `Check` fails when azd's tenant differs from the tenant in your identifiers file, before it changes anything.
@@ -99,8 +100,9 @@ These apply only if you run `live-demo.ps1`. The script checks every row, so tre
 | Requirement | Why | Source |
 |---|---|---|
 | A paid Azure subscription | "Azure credits don't work for Web IQ" | [Overview](https://learn.microsoft.com/en-us/web-iq/overview) |
+| Web IQ enabled for the subscription | Creating the account fails with a "not enabled" error until it is | [Deploy with the Azure CLI](https://learn.microsoft.com/en-us/web-iq/get-started/deploy-azure-cli) |
 | A Web IQ resource and an AppID | Metering and billing; the AppID sets the APIs, rate limit and keys | [Overview](https://learn.microsoft.com/en-us/web-iq/overview) |
-| An API key or an Entra app bound to the AppID | Authentication | [Quickstart](https://learn.microsoft.com/en-us/web-iq/get-started/quickstart) |
+| An API key or an Entra app bound to the AppID | Authentication. Both are set up in the Web IQ Developer Portal, which has no API | [Quickstart](https://learn.microsoft.com/en-us/web-iq/get-started/quickstart) |
 
 ## Licensing and cost notes
 
@@ -192,10 +194,10 @@ Work through it for each IQ you plan to show live. Tick only what you have confi
 - [ ] `./scripts/live/live-demo.ps1 -Action Check` ends with no FAIL rows against my tenant and subscription.
 - [ ] The region I chose is in Tier 1 or Tier 2 above, and the verify snippet shows both models and a Basic Search tier there today.
 - [ ] azd (not just the Azure CLI) is signed in to the intended tenant; the `azd tenant` row of `Check` says so.
-- [ ] Work IQ: the signed-in user is delegated, an admin has enabled and consented, and billing and a spending policy are in place.
+- [ ] Work IQ: the Work IQ app exists (`-Action WorkIqSetup`), billing and a spending policy are in place, I have signed in (`-Action SignIn`), and the three seed emails are in my Inbox.
 - [ ] Fabric IQ: capacity is paid F2 or higher, a Fabric administrator has turned on the ontology tenant setting, and I have Read and Build on the semantic model.
 - [ ] Foundry IQ: the search service is in a supported region, a knowledge base exists, and a test user who should not see a document is available.
-- [ ] Web IQ: the subscription is paid, the Web IQ resource and AppID exist, and I have checked eligibility.
+- [ ] Web IQ: the subscription is paid and Web IQ is enabled for it, the account exists (`-Action WebIqSetup`), and the key is saved (`-Action WebIqKey`).
 - [ ] I have read the status line for each path I will show and noted its date.
 - [ ] Identifiers are recorded in `demo-ids.local.json`, not in any committed file.
 - [ ] I know how to stop the billing: `-Action Pause` for the Fabric capacity and `-Action Teardown` for everything.
@@ -207,4 +209,4 @@ Work through it for each IQ you plan to show live. Tick only what you have confi
 
 Next: [03 - Run the demo](./03-run-the-demo.md) →
 
-*Last updated: 2026-12-21*
+*Last updated: 2026-12-22*

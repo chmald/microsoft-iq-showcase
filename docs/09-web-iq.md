@@ -11,7 +11,7 @@
 <img src="./assets/icons/policy.svg" width="40" alt="Scopes"/>
 </p>
 
-![Web IQ](./assets/badges/web-iq.svg) ![GA](./assets/badges/ga.svg) ![Private preview](./assets/badges/private-preview.svg) ![Static only](./assets/badges/static-only.svg)
+![Web IQ](./assets/badges/web-iq.svg) ![GA](./assets/badges/ga.svg) ![Private preview](./assets/badges/private-preview.svg) ![Partly live-tested](./assets/badges/partly-live-tested.svg)
 
 Web IQ gives agents fresh, real-world intelligence from across the web as ranked, citation-ready context. It returns evidence, not an answer: your model writes the answer. This page covers what it returns, the APIs and their status, the Azure resource and identity model, how to integrate it, how it relates to the web tools in Foundry, and the privacy boundaries you should state out loud. Facts were read from Microsoft Learn on 2026-12-18.
 
@@ -111,8 +111,22 @@ If your application runs in China, call `https://api.microsoftol.com/v3` instead
 > [!NOTE]
 > Do not confuse Web IQ with Bing grounding in general: the docs describe several routes (see above). The Web IQ engineering post, [Grounding at scale](https://commandline.microsoft.com/grounding-system-agentic-web-engineering-retrieval/), explains the retrieval design, and the [Web IQ samples](https://github.com/microsoft/webiq-samples) and the [Get started with Web IQ](https://learn.microsoft.com/en-us/training/modules/get-started-web-iq/) module show working code.
 
+## Try it live
+
+The Web IQ resource is something a script can create. The key is not: it comes from the Web IQ Developer Portal, which has no API. The live app keeps the key on its local server, calls `POST https://api.microsoft.ai/v3/search/news` (or `/search/web`) with the `x-apikey` header, and shows the ranked results as evidence that the answer can cite.
+
+| | Step | Where |
+|---|---|---|
+| <img src="./assets/icons/subscription.svg" width="24" alt=""/> | Create the account | `./scripts/live/live-demo.ps1 -Action WebIqSetup` ([13](./13-live-deployment.md#set-up-web-iq)) |
+| <img src="./assets/icons/web-globe.svg" width="24" alt=""/> | Connect it in the Web IQ Developer Portal and create an API key | `https://webiq.microsoft.ai/`, then Profile Management, Authentication |
+| <img src="./assets/icons/policy.svg" width="24" alt=""/> | Check the key and save it | `./scripts/live/live-demo.ps1 -Action WebIqKey` |
+| <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | Ask all four IQs one question | [14 - The live app](./14-live-app.md) |
+
+> [!NOTE]
+> **Status on 2026-12-22.** The account was created in the test tenant, so Web IQ was enabled for that subscription. With a key from the portal, `-Action Test -RequireWebIQ` passed both Web IQ checks: a web search and a news search each returned three results, and every result carried a URL. The live app's story showed five dated news results as evidence for its answer. The explainer above comes from Microsoft Learn and the Web IQ site; the live results are in [04 - Testing](./04-testing.md#live-validation).
+
 ---
 
 Next: [10 - Working together](./10-working-together.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-22*

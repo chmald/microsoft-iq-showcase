@@ -13,7 +13,7 @@
 
 ![Offline](./assets/badges/offline.svg) ![Microsoft sample data](./assets/badges/sample-data.svg) ![One command](./assets/badges/one-command.svg) ![Docs and click-through](./assets/badges/docs-first.svg)
 
-This page tells you how to run the demo three ways: the offline click-through that needs nothing, a live run on Microsoft's public sample data that one script deploys into your own tenant, or a live walkthrough where you show a real IQ on your own data. The offline path provisions nothing. The one-command path runs Microsoft's own deployment templates at pinned commits, so you deploy what Microsoft publishes, with a tenant check in front and a smoke test behind. Each IQ also has first-party quickstarts, and this page points to them instead of copying them.
+This page tells you how to run the demo four ways: the offline click-through that needs nothing, a live run on Microsoft's public sample data that one script deploys into your own tenant, the live app that asks the four real IQs one question, or a live walkthrough where you show a real IQ on your own data. The offline path provisions nothing. The one-command path runs Microsoft's own deployment templates at pinned commits, so you deploy what Microsoft publishes, with a tenant check in front and a smoke test behind. Each IQ also has first-party quickstarts, and this page points to them instead of copying them.
 
 ## At a glance
 
@@ -21,6 +21,7 @@ This page tells you how to run the demo three ways: the offline click-through th
 |---|---|---|
 | <img src="./assets/icons/file.svg" width="24" alt=""/> | Offline | Open `samples/click-through/index.html` in a browser. Ten steps, illustrative data, no network. |
 | <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | Live on Microsoft's sample data | `./scripts/live/live-demo.ps1 -Action Deploy` creates one Foundry project, one Search service and one Fabric workspace. [13](./13-live-deployment.md) has the details, [13b](./13b-manual-deployment.md) the same steps by hand. |
+| <img src="./assets/icons/foundry-models.svg" width="24" alt=""/> | The live app | `./scripts/live/live-demo.ps1 -Action App` asks Work IQ, Fabric IQ, Foundry IQ and Web IQ one question and shows each answer with its evidence. [14](./14-live-app.md) has the steps for Work IQ and Web IQ. |
 | <img src="./assets/icons/users.svg" width="24" alt=""/> | Live on your own data | Pick the IQs worth showing, run the pre-flight checks in [04](./04-testing.md), then follow each product's quickstart. |
 | <img src="./assets/icons/policy.svg" width="24" alt=""/> | Never mix | Do not present click-through output as live product output. |
 | <img src="./assets/icons/entra-id.svg" width="24" alt=""/> | Sign-in | Sign in to the intended tenant before any live step, and check it. |
@@ -112,7 +113,24 @@ git check-ignore -v demo-ids.local.json
 ```
 
 > [!IMPORTANT]
-> Work IQ (three emails you send by hand) and Web IQ (a preview key) are not automated, and the smoke test reports them as skipped. The Fabric ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2 and a warning, and the ontology checks are skipped. [13](./13-live-deployment.md) explains what is deployed, what is tested and how to add those lanes. If you cannot run PowerShell or azd, [13b](./13b-manual-deployment.md) shows the same deployment with plain commands and the portal.
+> The deployment covers Foundry IQ and Fabric IQ. **Work IQ** and **Web IQ** need steps that only you can do (a billing plan, your sign-in and three emails for Work IQ; a key from the Web IQ Developer Portal), so the smoke test skips their checks, with the reason, until you add them. The Fabric ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2 and a warning, and the ontology checks are skipped. [13](./13-live-deployment.md) explains what is deployed, what is tested and how to add those lanes. If you cannot run PowerShell or azd, [13b](./13b-manual-deployment.md) shows the same deployment with plain commands and the portal.
+
+## Run the live app
+
+After the deployment, one more command opens a page that asks all four IQs the same question and shows what each returned. It starts with only Foundry IQ and Fabric IQ ready and says what the other two still need, so you can run it at once and add Work IQ and Web IQ later. [14 - The live app](./14-live-app.md) lists every step in order, including the Work IQ and Web IQ setup and the clean-up, and describes the page, its safety rules and how to retarget it.
+
+| Step | | Action | Gate |
+|---|---|---|---|
+| **1** | <img src="./assets/icons/dev-console.svg" width="28" alt=""/> | Start it. A page opens at `http://localhost:8787/`. | ☐ Each IQ shows its state: ready, sign in, or not set up |
+| **2** | <img src="./assets/icons/users.svg" width="28" alt=""/> | Choose the story and press **Ask the IQs**. Allow about 40 seconds. | ☐ Each lane returns evidence with its source, and one cited answer appears |
+| **3** | <img src="./assets/icons/policy.svg" width="28" alt=""/> | Open **Verify** and run the checks for each IQ. | ☐ No row fails; a skipped row names what is missing |
+
+```powershell
+./scripts/live/live-demo.ps1 -Action App
+```
+
+> [!WARNING]
+> The Work IQ lane shows your own mail once you have signed in. Use a test user when anyone else can see the screen.
 
 ## Go live on your own data, one IQ at a time
 
@@ -148,4 +166,4 @@ Any live step must target the tenant and subscription you intend. Your accounts 
 
 Next: [04 - Testing](./04-testing.md) →
 
-*Last updated: 2026-12-21*
+*Last updated: 2026-12-22*

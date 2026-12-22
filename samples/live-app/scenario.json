@@ -1,0 +1,122 @@
+{
+  "meta": {
+    "title": "One question, four IQs - live",
+    "subtitle": "The click-through story, answered by the real services in your own tenant",
+    "liveNotice": "Live: each answer comes from a service in your own tenant. Nothing is sent or changed."
+  },
+  "guard": {
+    "domainTerms": [
+      "zava", "diy", "hammer", "hammers", "claw", "seattle", "tacoma", "bellevue", "redmond",
+      "spokane", "everett", "kirkland", "inventory", "stock", "supplier", "suppliers",
+      "reorder", "sku", "retail", "retailer", "store", "stores", "contractor", "shelf", "hthm001600"
+    ]
+  },
+  "question": "Seattle reports the Professional Claw Hammer is out of stock. What are colleagues asking for, which stores can cover it, and who must approve an emergency reorder?",
+  "defaults": {
+    "work": { "prompt": "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested.", "options": {} },
+    "fabric": { "prompt": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?", "options": { "mode": "ontology", "tool": "ask_ontology", "argument": "request" } },
+    "foundry": { "prompt": "Which job roles are responsible for inventory strategy and budget oversight?", "options": { "knowledgeBase": "contoso-company-kb-minimal" } },
+    "web": { "prompt": "hammer recalls and hand tool supply delays", "options": { "path": "/search/news", "maxResults": 5 } }
+  },
+  "prompts": [
+    {
+      "id": "story",
+      "group": "The story",
+      "title": "Hammer out of stock in Seattle",
+      "note": "All four IQs, each asked the question it is best at. The emails and the data disagree on purpose.",
+      "question": "Seattle reports the Professional Claw Hammer is out of stock. What are colleagues asking for, which stores can cover it, and who must approve an emergency reorder?",
+      "lanes": {
+        "work": { "prompt": "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested." },
+        "fabric": { "prompt": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?" },
+        "foundry": { "prompt": "Which job roles are responsible for inventory strategy and budget oversight?" },
+        "web": { "prompt": "hammer recalls and hand tool supply delays" }
+      }
+    },
+    {
+      "id": "work-mail",
+      "group": "One IQ at a time",
+      "title": "What are colleagues asking for?",
+      "note": "Work IQ reads the signed-in user's mail.",
+      "question": "What are colleagues saying about the Professional Claw Hammer, and what have they asked for?",
+      "lanes": { "work": { "prompt": "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested." } }
+    },
+    {
+      "id": "fabric-stock",
+      "group": "One IQ at a time",
+      "title": "How many are really in each store?",
+      "note": "Fabric IQ answers from the ontology over the lakehouse. Allow up to a minute.",
+      "question": "How many Professional Claw Hammers are available in each store?",
+      "lanes": { "fabric": { "prompt": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?" } }
+    },
+    {
+      "id": "fabric-suppliers",
+      "group": "One IQ at a time",
+      "title": "Who supplies it, and how fast?",
+      "note": "Fabric IQ follows the relationship from product to supplier.",
+      "question": "Which suppliers supply the Professional Claw Hammer, and how long do they take?",
+      "lanes": { "fabric": { "prompt": "Which suppliers supply the Professional Claw Hammer (SKU HTHM001600), and what are their lead times in days?" } }
+    },
+    {
+      "id": "fabric-revenue",
+      "group": "One IQ at a time",
+      "title": "Website revenue and conversion",
+      "note": "The Fabric data agent answers from the web analytics semantic model.",
+      "question": "What are total website revenue and conversion rate?",
+      "lanes": { "fabric": { "prompt": "What are total website revenue and conversion rate?", "options": { "mode": "agent" } } }
+    },
+    {
+      "id": "fabric-reviews",
+      "group": "One IQ at a time",
+      "title": "What do reviews mention most?",
+      "note": "The Fabric data agent answers from the review graph.",
+      "question": "Which product features are mentioned most often in reviews?",
+      "lanes": { "fabric": { "prompt": "Which product features are mentioned most often in reviews?", "options": { "mode": "agent" } } }
+    },
+    {
+      "id": "foundry-roles",
+      "group": "One IQ at a time",
+      "title": "Who owns the decision?",
+      "note": "Foundry IQ retrieves cited passages from the sample role library.",
+      "question": "Which job roles are responsible for inventory strategy and budget oversight?",
+      "lanes": { "foundry": { "prompt": "Which job roles are responsible for inventory strategy and budget oversight?" } }
+    },
+    {
+      "id": "web-news",
+      "group": "One IQ at a time",
+      "title": "Any recall or supply news?",
+      "note": "Web IQ returns ranked, dated news. Results vary from day to day.",
+      "question": "Is there current news about hammer recalls or hand tool supply delays?",
+      "lanes": { "web": { "prompt": "hammer recalls and hand tool supply delays" } }
+    },
+    {
+      "id": "web-docs",
+      "group": "One IQ at a time",
+      "title": "How do knowledge bases ground agents?",
+      "note": "Web IQ searches the open web. Any current question works.",
+      "question": "How does agentic retrieval in a Foundry IQ knowledge base ground an agent?",
+      "lanes": { "web": { "prompt": "Foundry IQ knowledge base agentic retrieval", "options": { "path": "/search/web", "maxResults": 5 } } }
+    },
+    {
+      "id": "pair-cover",
+      "group": "Two IQs together",
+      "title": "Who can cover, and what could delay it?",
+      "note": "Fabric IQ for the numbers, Web IQ for the outside world.",
+      "question": "Which stores can cover Seattle's hammer shortage, and is there news that could delay a transfer or a reorder?",
+      "lanes": {
+        "fabric": { "prompt": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?" },
+        "web": { "prompt": "hammer recalls and hand tool supply delays" }
+      }
+    },
+    {
+      "id": "pair-approve",
+      "group": "Two IQs together",
+      "title": "Who approves, and what is urgent?",
+      "note": "Foundry IQ for the roles, Work IQ for what colleagues are asking.",
+      "question": "Who must approve an emergency reorder of the hammer, and what are colleagues asking for?",
+      "lanes": {
+        "foundry": { "prompt": "Which job roles are responsible for inventory strategy and budget oversight?" },
+        "work": { "prompt": "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested." }
+      }
+    }
+  ]
+}

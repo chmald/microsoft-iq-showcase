@@ -120,5 +120,38 @@
       "question": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?",
       "expectAll": ["Seattle", "30", "Tacoma", "106", "Everett", "72", "Spokane", "48"]
     }
+  ],
+  "workIq": [
+    {
+      "id": "WORK-1",
+      "name": "Work IQ gateway lists its tools for the signed-in user",
+      "type": "tools",
+      "expectAll": ["ask"]
+    },
+    {
+      "id": "WORK-2",
+      "name": "Work IQ finds the seed emails about the hammer",
+      "type": "ask",
+      "question": "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested.",
+      "expectAll": ["hammer"],
+      "expectAny": ["Seattle", "out of stock"],
+      "needsSeed": "the three seed emails are not in the signed-in user's Inbox yet, or Microsoft 365 has not indexed them (see the live deployment guide, section Seed the Work IQ mailbox)"
+    }
+  ],
+  "webIq": [
+    {
+      "id": "WEB-1",
+      "name": "Web IQ web search returns results with URLs",
+      "path": "/search/web",
+      "query": "Microsoft Foundry IQ knowledge bases",
+      "minResults": 1
+    },
+    {
+      "id": "WEB-2",
+      "name": "Web IQ news search returns results with URLs",
+      "path": "/search/news",
+      "query": "Microsoft AI announcements",
+      "minResults": 1
+    }
   ]
 }

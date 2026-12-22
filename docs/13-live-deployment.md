@@ -14,17 +14,17 @@
 
 ![One command](./assets/badges/one-command.svg) ![Microsoft sample data](./assets/badges/sample-data.svg) ![Optional](./assets/badges/optional.svg) ![Preview](./assets/badges/preview.svg)
 
-The offline click-through tells the story with illustrative data. This page shows how to make the same story real: one PowerShell script deploys Microsoft's public IQ sample repositories into **your own** tenant, so the questions from the click-through are answered by live services. The data is a fictional home-improvement retailer: store inventory and suppliers in Microsoft Fabric, sample HR documents in Azure AI Search, and three seed emails for Work IQ. You need an Azure subscription where you are Owner and, for Fabric IQ, a Fabric capacity. The script checks your tenant before it changes anything, runs Microsoft's own templates at pinned commits, and ends with a smoke test. Facts were checked against the repositories and Microsoft Learn on 2026-12-18, and the deployment was run on that date; the results are in [04 - Testing](./04-testing.md#live-validation).
+The offline click-through tells the story with illustrative data. This page shows how to make the same story real: one PowerShell script deploys Microsoft's public IQ sample repositories into **your own** tenant, so the questions from the click-through are answered by live services. The data is a fictional home-improvement retailer: store inventory and suppliers in Microsoft Fabric, sample HR documents in Azure AI Search, and three seed emails for Work IQ. You need an Azure subscription where you are Owner and, for Fabric IQ, a Fabric capacity. The script checks your tenant before it changes anything, runs Microsoft's own templates at pinned commits, and ends with a smoke test. Work IQ and Web IQ need a few steps of their own, which the script prepares and this page lists, and the live app ([14](./14-live-app.md)) then asks all four IQs one question. Facts were checked against the repositories and Microsoft Learn on 2026-12-18, and for Work IQ and Web IQ on 2026-12-22; the results are in [04 - Testing](./04-testing.md#live-validation).
 
 ## At a glance
 
 | | Topic | One-line answer |
 |---|---|---|
-| <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | The command | `./scripts/live/live-demo.ps1 -Action Deploy`, after `-Action Check`. `Plan`, `Test`, `Pause`, `Resume` and `Teardown` complete the set |
+| <img src="./assets/icons/dev-console.svg" width="24" alt=""/> | The command | `./scripts/live/live-demo.ps1 -Action Deploy`, after `-Action Check`. `Plan`, `Test`, `Pause`, `Resume` and `Teardown` complete the set, and `App`, `WorkIqSetup`, `SignIn`, `WebIqSetup` and `WebIqKey` add the live app |
 | <img src="./assets/icons/storage.svg" width="24" alt=""/> | What you get | One Foundry project with two models, one Azure AI Search service with two knowledge bases, and one Fabric workspace with a lakehouse, a graph model, a semantic model and a report, plus an ontology when your tenant allows it |
 | <img src="./assets/icons/entra-id.svg" width="24" alt=""/> | Which tenant | The one in `demo-ids.local.json`. azd is the only identity the script uses, and a token for any other tenant is rejected |
 | <img src="./assets/icons/cost-management.svg" width="24" alt=""/> | What it costs | Real money until you stop it: the Fabric capacity bills while it runs and Azure AI Search bills continuously. Prices are not quoted here; see [Cost, pause and clean up](#cost-pause-and-clean-up) |
-| <img src="./assets/icons/policy.svg" width="24" alt=""/> | What is not automated | Work IQ (three emails you send by hand, a Copilot licence, tenant consent) and Web IQ (a key from the preview ![Preview](./assets/badges/preview.svg)) |
+| <img src="./assets/icons/policy.svg" width="24" alt=""/> | What you still do yourself | Work IQ: a billing plan in the Microsoft 365 admin center, one sign-in and three emails you send to yourself. Web IQ: connect the account in its Developer Portal and create a key. The actions `WorkIqSetup`, `SignIn`, `WebIqSetup` and `WebIqKey` do the rest, and [14 - The live app](./14-live-app.md) lists every step |
 | <img src="./assets/icons/gear.svg" width="24" alt=""/> | No script? | [13b - Manual deployment](./13b-manual-deployment.md) runs the same steps with plain commands, and links the portal-only quickstarts |
 
 ## Phase 0: authenticate to the right tenant
@@ -51,8 +51,8 @@ Use a demo tenant that you own. The Azure Developer CLI (azd) keeps its own sign
 | **1** | <img src="./assets/icons/code.svg" width="28" alt=""/> | Read what will happen. This makes no network calls and masks every GUID. | ☐ The plan shows the tenant, subscription, region and Fabric option you intend |
 | **2** | <img src="./assets/icons/policy.svg" width="28" alt=""/> | Run the read-only preflight. Add `-ProbeFabricIQ` to learn whether your tenant lets Fabric create an ontology and a data agent. | ☐ No `FAIL` rows |
 | **3** | <img src="./assets/icons/storage.svg" width="28" alt=""/> | Deploy. Leave it running; the Azure AI Search service alone takes several minutes. | ☐ "Deployed in N minutes" |
-| **4** | <img src="./assets/icons/gear.svg" width="28" alt=""/> | Run the smoke test. | ☐ Foundry IQ, the Fabric data checks, the ontology and the data agent pass; Work IQ and Web IQ show as skipped |
-| **5** | <img src="./assets/icons/m365-mail.svg" width="28" alt=""/> | Optional: seed the Work IQ mailbox and add a Web IQ key (below). | ☐ The three emails are in the test user's Inbox |
+| **4** | <img src="./assets/icons/gear.svg" width="28" alt=""/> | Run the smoke test. | ☐ Foundry IQ, the Fabric data checks, the ontology and the data agent pass; the Work IQ and Web IQ checks are skipped, each with the step it needs |
+| **5** | <img src="./assets/icons/m365-mail.svg" width="28" alt=""/> | Optional: set up Work IQ and Web IQ (below), then open the live app ([14](./14-live-app.md)). | ☐ `-Action Test -RequireWorkIQ -RequireWebIQ` passes |
 | **6** | <img src="./assets/icons/cost-management.svg" width="28" alt=""/> | When you finish, stop the billing. | ☐ The Fabric capacity is `Paused`, or everything is torn down |
 
 ```powershell
@@ -61,6 +61,7 @@ Use a demo tenant that you own. The Azure Developer CLI (azd) keeps its own sign
 ./scripts/live/live-demo.ps1 -Action Deploy
 ./scripts/live/live-demo.ps1 -Action Test
 
+./scripts/live/live-demo.ps1 -Action App        # the live app: one question, four IQs (docs/14)
 ./scripts/live/live-demo.ps1 -Action Pause      # stop Fabric billing between sessions
 ./scripts/live/live-demo.ps1 -Action Resume     # start it again before the next one
 ./scripts/live/live-demo.ps1 -Action Teardown   # delete everything
@@ -82,7 +83,7 @@ Most of the time is spent waiting for services to be created, not working on you
 | <img src="./assets/icons/ai-search.svg" width="20" alt=""/> | Seeding the IQ Series sample | About 12 seconds | 194 documents into one index |
 | <img src="./assets/icons/dev-console.svg" width="20" alt=""/> | **A first deployment, end to end** | **About 30 to 50 minutes** | The stages above. The 2026-12-18 run took 30 minutes with one automatic retry of the Fabric steps, because the pinned Fabric SDK failed right after creating the lakehouse. The 2026-12-21 run took 49 minutes with three passes: the same retry, then a third pass that finished the toolbox step once Foundry accepted it, about half an hour after the project was created |
 | <img src="./assets/icons/dev-console.svg" width="20" alt=""/> | A re-run on an existing deployment | About 9 to 15 minutes | Azure has nothing to change; the Fabric pass and the seed run again. The 15-minute run included one 4.5-minute stall at the start of the seed |
-| <img src="./assets/icons/gear.svg" width="20" alt=""/> | The smoke test | About 35 seconds without Fabric, about 3 minutes with it | The ontology and data agent answer in 10 to 40 seconds each. The 2026-12-18 run skipped the six checks that needed a missing prerequisite |
+| <img src="./assets/icons/gear.svg" width="20" alt=""/> | The smoke test | About 35 seconds without Fabric, about 3 to 4 minutes with it | The ontology and data agent answer in 10 to 40 seconds each, and the data agent's review-graph question took up to 76 seconds. The 2026-12-18 run skipped the six checks that needed a missing prerequisite, and the Work IQ and Web IQ checks skip in an instant until you set them up |
 
 > [!TIP]
 > Start `-Action Deploy` before you need to present, and keep the session open until it finishes. A re-run after a fix is much shorter than a first run, because the long-lived resources already exist.
@@ -95,7 +96,7 @@ Most of the time is spent waiting for services to be created, not working on you
 
 | Step | What happens | Where it runs | Changes anything? |
 |---|---|---|---|
-| 1 Preflight | Checks tools, azd sign-in and tenant, subscription, roles, resource providers, model quota, the Fabric capacity and Work IQ readiness | Your machine | No |
+| 1 Preflight | Checks tools, azd sign-in and tenant, subscription, roles, resource providers, model quota, the Fabric capacity, and Work IQ and Web IQ readiness | Your machine | No |
 | 2 Fetch | Clones `microsoft/iqdeepdive` and `microsoft/iq-series` at the commits in `upstream.lock.json` into `.upstream/` and verifies each commit | Your machine | Local files only |
 | 3 Prepare Python | Runs `uv sync` in the Deep Dive checkout. If your uv package index differs from the one in the lock file, it re-locks against yours with the same versions | Your machine | Local files only |
 | 4 Fabric capacity | With an existing capacity: resumes it if paused, then creates the workspace on it. With `create`, the template creates the capacity | Fabric | Yes |
@@ -160,7 +161,7 @@ Two Fabric IQ items depend on your tenant rather than on this script: the ontolo
 
 The click-through story and the live data agree on purpose: the click-through numbers come from this sample data, and `expectations.json` asserts them. If you change either side, the test `test_live_expectations_match_the_click_through_story` and the live smoke test tell you.
 
-| IQ | Ask | The sample returns | Checked by | Result, 2026-12-21 |
+| IQ | Ask | The sample returns | Checked by | Result, 2026-12-22 |
 |---|---|---|---|---|
 | <img src="./assets/icons/foundry-iq.svg" width="20" alt=""/> Foundry IQ | "Which job roles are responsible for inventory strategy and budget oversight?" | The **Chief Operating Officer** role manages inventory and budgets, from the sample HR role library | `FOUNDRY-2` | ✅ Passed: the role-library passage for the Chief Operating Officer came back |
 | <img src="./assets/icons/foundry-iq.svg" width="20" alt=""/> Foundry IQ | A question about the NASA Earth at Night documents | Cited passages from the IQ Series knowledge base | `FOUNDRY-3` | ✅ Passed: the "Holiday Lights" page chunk came back with its citation |
@@ -168,18 +169,35 @@ The click-through story and the live data agree on purpose: the click-through nu
 | <img src="./assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, lakehouse | The suppliers of that SKU | Olympic Outdoor Goods (primary, 12 days, $13.16) and Harbor Home Products (3 days, $20.16) | `FABRIC-LH-3` | ✅ Passed: 12 and 3 days |
 | <img src="./assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, ontology ![Preview](./assets/badges/preview.svg) | The same two questions in natural language through the sample's `ask_ontology` tool | The same numbers, with the business meaning the ontology defines | `FABRIC-2` to `FABRIC-4` | ✅ Passed: Seattle 30, Tacoma 106, Everett 72 and Spokane 48; "No" for Bellevue; the two suppliers with 12 and 3 days. The endpoint also lists `list_ontology_entities` and `list_ontology_rules` |
 | <img src="./assets/icons/fabric-data-agent.svg" width="20" alt=""/> Fabric IQ, data agent ![Preview](./assets/badges/preview.svg) | Total website revenue and conversion rate; the most mentioned review features; and the hammer stock question | Revenue 126,956.69 and conversion rate 12.25%; Battery life, Durability and Ease of use with 16 mentions each; and, for the stock question, the numbers the ontology returns | `FABRIC-AGENT-1` to `FABRIC-AGENT-3` | ✅ The first two passed. ⚠️ Known gap: for the stock question the agent said its ontology source was unavailable ([04](./04-testing.md#the-data-agent-and-its-ontology-source)) |
-| <img src="./assets/icons/m365-mail.svg" width="20" alt=""/> Work IQ | "Check my recent emails for messages about the Professional Claw Hammer." | Three colleagues' emails, once you have seeded them | Not automated | ⏳ Not run: needs a Copilot licence, tenant consent and seeded mail |
-| <img src="./assets/icons/web-globe.svg" width="20" alt=""/> Web IQ | Any current question | Ranked results from the live web; they vary | Not automated | ⏳ Not run: needs a preview key |
+| <img src="./assets/icons/m365-mail.svg" width="20" alt=""/> Work IQ | "Check my recent emails for messages about the Professional Claw Hammer." | Three colleagues' emails, once you have seeded them | `WORK-1`, `WORK-2` | ✅ Passed: the gateway lists its tools, including `ask`, and Work IQ summarised the three seed emails in about 33 seconds. ⚠️ Later the same day the signed-in user's monthly Work IQ allowance ran out and the lane said **Blocked** ([Work IQ credits](#work-iq-credits)) |
+| <img src="./assets/icons/web-globe.svg" width="20" alt=""/> Web IQ | Any current question | Ranked, dated results from the live web; they vary | `WEB-1`, `WEB-2` | ✅ Passed: the web search and the news search each returned three results, and every result carried a URL |
 
 > [!NOTE]
-> **Last live run:** 2026-12-21, `swedencentral`, an existing Fabric F4 capacity, Azure AI Search Basic, sources pinned as in `upstream.lock.json`. Thirteen checks passed, none failed, one is a known gap (the data agent's ontology source) and two were not run. On 2026-12-18 the ontology checks were blocked by the tenant setting. The full matrix and the evidence are in [04 - Testing](./04-testing.md#live-validation).
+> **Last live run:** 2026-12-22 (the deployment itself dates from 2026-12-21), `swedencentral`, an existing Fabric F4 capacity, Azure AI Search Basic, sources pinned as in `upstream.lock.json`. The run used `-RequireWorkIQ -RequireWebIQ`, so a skipped Work IQ or Web IQ check would have failed it. Seventeen checks passed, none failed or were skipped, and one is a known gap (the data agent's ontology source). On 2026-12-18 the ontology checks were blocked by the tenant setting. The full matrix and the evidence are in [04 - Testing](./04-testing.md#live-validation).
 
 > [!NOTE]
 > The emails and the data disagree on purpose. The emails say Seattle is out of stock and that Bellevue and Redmond have units. The data says Seattle has 30 available, exactly at its reorder point, and that Bellevue and Redmond do not stock the hammer at all. Work IQ tells you what colleagues believe, and Fabric IQ tells you what the data shows. The sample mixes fictional names: the Fabric items are called Contoso DIY, the store names in the data and the emails say Zava Retail, and the HR documents say Contoso Electronics. The click-through uses Zava DIY throughout.
 
+## Set up Work IQ
+
+Work IQ answers only as a signed-in user, and it is billed per use. Four things have to be true before its lane answers. The first and third are one command each; the second is in the Microsoft 365 admin center; the fourth is you sending three emails.
+
+| Step | | Action | Gate |
+|---|---|---|---|
+| **1** | <img src="./assets/icons/app-registrations.svg" width="28" alt=""/> | Create the Work IQ Microsoft Entra app. It runs the sample's own `infra/create-workiq-entra.py` as you, needs the Global Administrator or Cloud Application Administrator role, and writes `WORK_IQ_SEARCH_ENTRA_APP_ID` to the sample's `.env`. `./scripts/live/live-demo.ps1 -Action WorkIqSetup` | ☐ "Work IQ app ready"; the Entra roles row of `-Action Check` lists your role |
+| **2** | <img src="./assets/icons/cost-management.svg" width="28" alt=""/> | Give Work IQ a billing path. In the Microsoft 365 admin center open **Copilot** > **Cost management**, select the Azure subscription, and add a spending policy that includes Work IQ for yourself or a group that contains you ([Enable Work IQ](https://learn.microsoft.com/en-us/microsoft-365/copilot/extensibility/work-iq/enable-work-iq)). If you set a monthly limit per user, leave room for your rehearsals ([Work IQ credits](#work-iq-credits)). | ☐ The policy lists Work IQ and your user |
+| **3** | <img src="./assets/icons/entra-id.svg" width="28" alt=""/> | Sign in once. A browser opens; sign in as the test user. Add `-DeviceCode` on a machine without a browser. `./scripts/live/live-demo.ps1 -Action SignIn` | ☐ "Signed in to Work IQ as ..." |
+| **4** | <img src="./assets/icons/m365-mail.svg" width="28" alt=""/> | Seed the mailbox (next section). | ☐ The three emails are in the Inbox |
+
+> [!IMPORTANT]
+> **The azd sign-in cannot call Work IQ.** Microsoft Entra answers `AADSTS65002` when the Azure CLI client that azd uses asks for the Work IQ scope, because Microsoft has not pre-authorized that client for Work IQ. That is why the Work IQ app exists: it is the client, and you sign in to it. `-Action SignIn` keeps the account record in `work-iq-signin.local.json`, which Git ignores, and the refresh token in the operating system's encrypted token cache.
+
+> [!NOTE]
+> **A Microsoft 365 Copilot licence is the other documented route.** The IQ Deep Dive admin guide says users with a licence can call the gateway directly, after 15 to 30 minutes for the licence to propagate, while Microsoft Learn describes usage-based billing for tenants without one. The tested tenant has no Copilot licence, so billing is the route to set up. If your first Work IQ call answers `403`, the lane says **Blocked** and names this section.
+
 ## Seed the Work IQ mailbox
 
-Work IQ answers from a signed-in user's own Microsoft 365 data, so the sample is three emails that you place in a test user's mailbox. Neither the sample nor this script automates it: sending mail through Microsoft Graph would need an application with admin-consented `Mail.Send`, which the project does not create. The user also needs a Microsoft 365 Copilot licence, and a Global Administrator must have enabled Work IQ in the tenant. `-Action Check` reports both as information.
+Work IQ answers from a signed-in user's own Microsoft 365 data, so the sample is three emails that you place in your own mailbox. Neither the sample nor this script automates it: sending mail through Microsoft Graph would need an application with admin-consented `Mail.Send`, which the project does not create. Microsoft documents no way to import mail with a chosen sender and time, so send the emails yourself; they appear in the Inbox within seconds, and Microsoft documents no figure for how long Work IQ takes to retrieve new mail, so allow a few minutes before you judge `WORK-2`.
 
 <details><summary><b>The three emails and how to send them</b></summary>
 
@@ -198,7 +216,57 @@ After a deployment the fixtures are on disk in `.upstream/iqdeepdive/data/workiq
 
 </details>
 
-Then ask: "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested." The sample's Work IQ agents and notebooks need the Work IQ switches described in the [IQ Deep Dive README](https://github.com/microsoft/iqdeepdive#enable-work-iq-retrieval-for-azure-ai-search); this script leaves them off.
+Then ask: "Check my recent emails for messages about the Professional Claw Hammer. Summarize what colleagues are saying and what actions have been requested." The sample's own Work IQ agents and notebooks need the Work IQ switches described in the [IQ Deep Dive README](https://github.com/microsoft/iqdeepdive#enable-work-iq-retrieval-for-azure-ai-search); this script leaves them off, because the live app and the smoke test call the Work IQ gateway directly.
+
+## Work IQ credits
+
+Work IQ is billed per use. Its API consumes Copilot Credits that are shared with other eligible services, and a spending policy "defines limits, not a reserved credit allocation". When the credits or a limit run out, Microsoft documents that a Work IQ request "can fail with QuotaExhausted and the message "No AI credits are currently available for this user. Please request more credits from your admin."", and that this "can happen even when the tenant has prepaid credits" ([Cost considerations: troubleshoot Work IQ quota exhaustion](https://learn.microsoft.com/en-us/plugins/cost-considerations)). A rehearsal that asks the Work IQ lane the same question many times can use the allowance up before the session.
+
+> [!WARNING]
+> **This happened while this pattern was validated.** The full test run passed both Work IQ checks. Later the same day, after more questions in the live app and in the smoke test, Work IQ began answering with its credit-quota error. The lane said **Blocked** while the other three lanes kept answering ([14](./14-live-app.md#when-a-lane-cannot-answer)). The tested tenant's administrator settings were not inspected, so it is not known which limit was reached: the policy, the user, the prepaid balance or the billing method.
+
+| Where | What you see |
+|---|---|
+| The Work IQ gateway | An ordinary HTTP 200 answer whose error reads: "The caller has exhausted the AI credit quota for WorkIQ. An AI credit request has been submitted, please contact your admin to resolve." Microsoft's page quotes a different wording (`QuotaExhausted`, "No AI credits are currently available for this user"); the lane recognises both |
+| The live app | The Work IQ lane says **Blocked** and shows: "Work IQ says your AI credit quota is used up: ..." followed by what to ask the administrator. The written answer names the gap in its evidence |
+| `-Action Test` | `WORK-1` still passes, because the gateway lists its tools while the credits are used up. `WORK-2` fails within a few seconds with the same explanation |
+
+**To fix it, a Microsoft 365 billing administrator restores the credits.** Retrying does not help: Microsoft says "Repeated retries won't resolve a depleted balance or an exhausted spending limit", and that a Microsoft 365 Copilot licence does not replenish the Work IQ API credit balance. The administrator checks the available prepaid capacity and the policy's service selection, policy limit, per-user limit and billing method, then does whichever of these fits:
+
+| Fix | What the administrator does | Source |
+|---|---|---|
+| Raise the limits | In the Microsoft 365 admin center open **Copilot** > **Cost Management** and the **Configuration** tab, select the spending policy, raise its spending limits in the details fly-out (the policy's, and the per-user limit when it has one) and select **Save changes** | [Manage Copilot Credits](https://learn.microsoft.com/en-us/copilot/implement/usage-based-billing-manage-copilot-credits) |
+| Release unused environment allocations | Reduce the Copilot Studio capacity allocated to Power Platform environments that does not need it; released capacity returns to the shared tenant pool | [Cost considerations](https://learn.microsoft.com/en-us/plugins/cost-considerations) |
+| Add prepaid capacity | Buy enough for both the environment allocations and the expected shared-pool use | [Cost considerations](https://learn.microsoft.com/en-us/plugins/cost-considerations) |
+| Enable pay-as-you-go billing | Set an Azure subscription as the policy's billing method so use continues when prepaid credits run out. The spending limits still apply, and an existing policy's billing method can be updated without deleting it | [Cost considerations](https://learn.microsoft.com/en-us/plugins/cost-considerations) |
+
+Then ask again in the live app, or run `./scripts/live/live-demo.ps1 -Action Test -Only work`; a passing `WORK-2` proves the fix.
+
+> [!NOTE]
+> A new policy does not give the user a fresh allowance. Microsoft Learn says that moving a user between groups or spending policies "doesn't reset the user's consumption", so change the limit instead.
+
+| To | Do this |
+|---|---|
+| Keep enough allowance for the session | Before the session, check the policy's limits, the per-user limit and the billing method, and leave room for your rehearsals. Learn calls the per-user limit optional |
+| Rehearse the other three IQs without spending Work IQ credits | Untick the Work IQ lane in the live app, or run `-Action Test -Only foundry`, `-Only fabric` or `-Only web` |
+| Know what a question costs | Microsoft's licensing page lists a variable charge for the Work IQ Chat and Context APIs and 0.1 Copilot Credits per Tool API call ([Work IQ general availability](https://www.microsoft.com/en-us/licensing/news/work-iq-general-availability)). Measure your own questions in the usage and reporting views |
+
+## Set up Web IQ
+
+Web IQ is an Azure resource plus a key from its own portal. The resource is something a script can create; the key is not.
+
+| Step | | Action | Gate |
+|---|---|---|---|
+| **1** | <img src="./assets/icons/subscription.svg" width="28" alt=""/> | Create the account. It registers the `Microsoft.WebIQ` provider and creates `Microsoft.WebIQ/accounts` (kind `WebIQ.Grounding`, SKU `G3`, location `global`) in the demo resource group, the way [Deploy with the Azure CLI](https://learn.microsoft.com/en-us/web-iq/get-started/deploy-azure-cli) documents. `./scripts/live/live-demo.ps1 -Action WebIqSetup` | ☐ "Web IQ account ... is ready" |
+| **2** | <img src="./assets/icons/web-globe.svg" width="28" alt=""/> | Sign in to the Web IQ Developer Portal at `https://webiq.microsoft.ai/` and connect the account by its resource ID. Copy the ID from the Azure portal (the account, then Properties), or run `-Action WebIqSetup -ShowIds`, which prints it. The ID includes your subscription ID, so do not print it on a shared screen. | ☐ The portal shows the account's AppID and its rate limit |
+| **3** | <img src="./assets/icons/folder.svg" width="28" alt=""/> | In Profile Management, open the Authentication tab and create an API key. | ☐ You have a key |
+| **4** | <img src="./assets/icons/gear.svg" width="28" alt=""/> | Save the key. The action asks for it with hidden input, checks it with one search and saves it as `WEB_IQ_KEY` in the sample's git-ignored `.env` only when Web IQ accepts it. `./scripts/live/live-demo.ps1 -Action WebIqKey` | ☐ "The key works" |
+
+> [!WARNING]
+> **Web IQ must be enabled for your subscription, and Azure credits cannot pay for it.** If it is not enabled, step 1 stops with a "not enabled for this subscription" explanation and no resource is created; ask your Microsoft account representative to enable it and run the action again. In the tested subscription, step 1 succeeded on 2026-12-22. Learn also lists Web IQ as generally available while the portal describes limited access, and no page reconciles the two.
+
+> [!NOTE]
+> Keep the key out of code, documents and screen shares: Microsoft says never to put a Web IQ API key in client-side code ([Authentication](https://learn.microsoft.com/en-us/web-iq/get-started/authentication)). The live app keeps it on the server. Web IQ also accepts a Microsoft Entra client ID bound in the portal, with an app-only token for `https://api.microsoft.ai/.default`; this pattern uses the key because it needs no extra app.
 
 ## Run it live
 
@@ -212,6 +280,7 @@ After `Deploy`, the sample's notebooks run in the environment the script prepare
 | <img src="./assets/icons/m365-people.svg" width="20" alt=""/> **Work IQ** | `workiq-mcp.ipynb`, `workiq-a2a.ipynb` and `workiq-api-concepts.ipynb` | Work IQ over MCP and A2A, over the signed-in user's context |
 | <img src="./assets/icons/web-globe.svg" width="20" alt=""/> **Web IQ** | `foundryiq-webiq.ipynb`, which needs `WEB_IQ_KEY` | Web IQ as a knowledge source |
 | <img src="./assets/icons/toolbox.svg" width="20" alt=""/> **Combined** | `foundryiq-fabriciq-ontology.ipynb` and `foundryiq-workiq.ipynb` | One Foundry IQ knowledge base that adds another IQ as a source: pattern B in [10](./10-working-together.md#pattern-b-one-foundry-iq-knowledge-base) |
+| <img src="./assets/icons/dev-console.svg" width="20" alt=""/> **All four** | `./scripts/live/live-demo.ps1 -Action App` | The live app: one question to all four IQs, the evidence of each, and one cited answer. See [14](./14-live-app.md). This is pattern A, where the agent fans out |
 
 Open a notebook in VS Code and choose the `.venv` inside `.upstream/iqdeepdive` as the kernel. Notebooks that call Fabric ask you to sign in in the browser, so use the same account as your azd sign-in.
 
@@ -223,6 +292,9 @@ Open a notebook in VS Code and choose the `.venv` inside `.upstream/iqdeepdive` 
 | OneLake storage | While the workspace's data exists, even when the capacity is paused ([OneLake consumption](https://learn.microsoft.com/en-us/fabric/onelake/onelake-consumption)) | `-Action Teardown` deletes the workspace |
 | Azure AI Search | Continuously, from creation to deletion | `-Action Teardown` |
 | Model deployments | Per token used | Idle deployments do not bill by themselves |
+| Work IQ | Per use, through Copilot credits, once you set up billing. When a spending limit or the prepaid balance runs out, Work IQ stops answering until an administrator restores it ([Work IQ credits](#work-iq-credits)) | Stop by removing the spending policy in the Microsoft 365 admin center |
+| Web IQ | Per call | The account itself has no standing charge that this pattern knows of; `-Action Teardown` deletes it with the resource group |
+| The saved Work IQ sign-in | Never | Delete `work-iq-signin.local.json` and the app asks for a new sign-in; `-Action Teardown` removes it too |
 | Storage, monitoring | Small, continuous | `-Action Teardown` |
 
 Pausing a capacity stops its compute billing, but any overage that has already accumulated is added to your Azure bill ([pause and resume](https://learn.microsoft.com/en-us/fabric/enterprise/pause-resume)). Check current prices before a long session: [Foundry IQ (Azure AI Search)](https://azure.microsoft.com/en-us/pricing/details/search/), [Microsoft Fabric](https://azure.microsoft.com/en-us/pricing/details/microsoft-fabric/), [Azure OpenAI](https://azure.microsoft.com/en-us/pricing/details/azure-openai/) and [Microsoft Foundry](https://azure.microsoft.com/en-us/pricing/details/microsoft-foundry/).
@@ -232,10 +304,10 @@ Pausing a capacity stops its compute billing, but any overage that has already a
 ./scripts/live/live-demo.ps1 -Action Teardown   # asks you to type the environment name first; -Force skips that
 ```
 
-You can run `-Action Test` straight after `-Action Resume`. For a short while after a capacity starts, Fabric lists only some of a lakehouse's tables, so the smoke test waits up to three minutes for the full list before it judges them.
+You can run `-Action Test` straight after `-Action Resume`. For a short while after a capacity starts, Fabric lists only some of a lakehouse's tables, so the smoke test waits up to three minutes for the full list before it judges them. The live app's [stop, sign out and clean up](./14-live-app.md#stop-sign-out-and-clean-up) steps list all of this in order.
 
 > [!CAUTION]
-> `Teardown` deletes the resource group and purges the soft-deleted Foundry account, so the names can be reused. It also deletes the Fabric workspace named `ContosoDIYWorkspace`, and only that one. With an existing capacity it then suspends the capacity. It does not touch a Work IQ app registration, because this script never creates one; if you enabled the sample's Work IQ switches yourself, remove that app in Microsoft Entra.
+> `Teardown` deletes the resource group (the Web IQ account goes with it) and purges the soft-deleted Foundry account, so the names can be reused. It also deletes the Fabric workspace named `ContosoDIYWorkspace`, and only that one, and the Work IQ Microsoft Entra app that `-Action WorkIqSetup` created. It finds that app by its generated name `IQDeepDive-WorkIQ-...`, so an app you made yourself is left alone, and it removes the saved Work IQ sign-in. With an existing capacity it then suspends the capacity. A billing policy you added in the Microsoft 365 admin center and a key you created in the Web IQ Developer Portal are outside this script; remove them there.
 
 ## Caveats
 
@@ -255,4 +327,4 @@ You can run `-Action Test` straight after `-Action Resume`. For a short while af
 
 Next: [13b - Manual deployment](./13b-manual-deployment.md) →
 
-*Last updated: 2026-12-21*
+*Last updated: 2026-12-22*
