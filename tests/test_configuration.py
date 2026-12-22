@@ -97,7 +97,7 @@ def test_smoke_test_settings_and_data_files_are_documented():
 def test_expectation_fields_and_lock_keys_are_documented():
     lock = json.loads((LIVE / "upstream.lock.json").read_text(encoding="utf-8"))
     expectations = json.loads((LIVE / "expectations.json").read_text(encoding="utf-8"))
-    checks = [check for group in ("foundryIq", "fabricIq", "fabricData") for check in expectations[group]]
+    checks = [check for group in ("foundryIq", "fabricIq", "fabricData", "fabricAgent") for check in expectations[group]]
     fields = {key for check in checks for key in check}
     fields |= {key for check in checks for value in check.values() if isinstance(value, dict) for key in value if check.get("type") == "rows" and key in ("file", "on", "label", "value")}
     fields |= {group for group in expectations if not group.startswith("_")}

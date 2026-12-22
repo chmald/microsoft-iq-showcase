@@ -96,5 +96,29 @@
       },
       "expectAll": ["Olympic Outdoor Goods", "12", "Harbor Home Products", "3"]
     }
+  ],
+  "fabricAgent": [
+    {
+      "id": "FABRIC-AGENT-1",
+      "name": "Data agent answers from its web analytics semantic model (revenue 126,956.69, conversion rate 12.25%)",
+      "type": "agent",
+      "question": "What are total website revenue and conversion rate?",
+      "expectAll": ["126,956.69", "12.25"]
+    },
+    {
+      "id": "FABRIC-AGENT-2",
+      "name": "Data agent answers from its review graph (Battery life, Durability and Ease of use lead with 16 mentions)",
+      "type": "agent",
+      "question": "Which product features are mentioned most often in reviews?",
+      "expectAll": ["Battery life", "Durability", "Ease of use", "16"]
+    },
+    {
+      "id": "FABRIC-AGENT-3",
+      "name": "Data agent answers from its ontology (hammer stock: Seattle 30, Tacoma 106)",
+      "type": "agent",
+      "knownGap": "In the tested tenant the sample's data agent reports its ontology source as unavailable, although the ontology answers on its own endpoint (FABRIC-1 to FABRIC-4). The sample attaches the ontology through the agent's item definition, a source type that Microsoft's published definition schema does not list.",
+      "question": "Using the available quantity (not the quantity on hand), how many units of the Professional Claw Hammer (SKU HTHM001600) are available in each store?",
+      "expectAll": ["Seattle", "30", "Tacoma", "106", "Everett", "72", "Spokane", "48"]
+    }
   ]
 }

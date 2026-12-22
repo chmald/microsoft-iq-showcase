@@ -4,11 +4,48 @@ All notable changes to this pattern are recorded here. The pattern uses semantic
 
 ## [Unreleased]
 
+### Added
+
+- **A way to learn whether Fabric will create the IQ items, before you wait 30 minutes to find out.** `-Action Check -ProbeFabricIQ` creates a throwaway ontology and a throwaway data agent in the Fabric workspace, deletes them, and reports whether Fabric created them or refused (`403 FeatureNotAvailable`, with the tenant setting to change). `Deploy` runs the same probe right after the workspace exists, before the long provisioning step. Microsoft documents no read-only way to ask whether a tenant setting is on (the admin API needs `Tenant.Read.All`, which the Azure Developer CLI's token lacks: `403 InsufficientScopes`), so the probe creates and deletes something. Probe names use letters and digits only, because the ontology rejects a hyphen with `400 InvalidInput`; the first live run of the probe found that.
+- **`-RequireFabricIQ`.** `Deploy` stops before provisioning when Fabric refuses to create an ontology or a data agent, and `Test` (`--require-fabric-iq` in the smoke test) fails, instead of skipping, every Fabric IQ check that could not run. It cannot be combined with `-SkipFabric`, a `fabric` option of `none` or `-Only foundry`.
+- **Data agent checks in the smoke test.** `FABRIC-AGENT-1` to `FABRIC-AGENT-3` ask the published data agent through its MCP endpoint (`FABRIC_DATA_AGENT_MCP_URL`), one question for each of its three sources: the web analytics semantic model, the review graph and the ontology. An optional `knownGap` note on an agent check turns a wrong answer into a warning that carries the note; a right answer still passes, so a gap that closes needs no edit.
+- **Tests** for the probe (five different Fabric answers), the strict gate, the stale-identifier cleanup, the data agent checks, the known-gap rule and the toolbox policy. They run the real wrapper functions and the real smoke test with the Fabric calls stubbed, and each behavior was mutated once to prove a test fails without it.
+
+### Changed
+
+- **A toolbox 404 now earns one more provisioning pass instead of being final.** Foundry answers the sample's toolbox step with 404 for about half an hour after a project is created: `Project not found` on the first pass and `Subdomain does not map to a resource` on the second in the 2026-12-21 redeploy. The third pass cleared it and the run ended with exit code 0. The earlier rule (report it, never retry it) would have ended that run with exit code 2. A toolbox that still fails is reported once, as before, and it cannot stop an ontology tenant-setting failure from being final.
+- **Documentation.** The live results, the new options, the data agent finding and the timings are in the README and pages 02, 03, 04, 05, 07, 11, 12 and 13; the evidence image is rendered again from the new report.
+
 ### Fixed
 
+- **A redeploy no longer trusts identifiers from a deleted workspace.** The sample records what it creates in its `.env` and trusts it. After a teardown, the identifiers of items in the deleted workspace stayed there and could satisfy the completeness check. `Deploy` now removes the Fabric item identifiers that belong to another workspace before it provisions, and `Teardown` removes them after it deletes the workspace.
 - **The lakehouse table check no longer fails right after a Fabric capacity resumes.** For a while after `-Action Resume`, Fabric lists only some of a lakehouse's tables although OneLake holds every Delta table, so `FABRIC-LH-1` reported `missing: stores` on a healthy deployment (nine of eleven tables listed after a three-day pause, eight of eleven after a 20-second pause). The smoke test now lists the tables again every five seconds, for up to three minutes, and still fails if an expected table is missing after that. `--table-wait` changes the wait, and `0` lists once, as before. Checked live on 2026-12-21: after a pause and a resume the first listing was incomplete, and the check passed once it had waited seven seconds.
 - **A paused Fabric capacity is skipped, not failed.** With the capacity paused, `-Action Test` reported three lakehouse failures (`could not list lakehouses`, 404), although the script and the troubleshooting page said the Fabric checks would be skipped. Fabric answers a paused capacity with the error code `CapacityNotActive`, so the lakehouse checks, and the ontology checks when an ontology exists, are now skipped with "the Fabric capacity is not running". Any other error still fails.
 - **The lakehouse table check matches table names exactly.** It compared substrings, so `suppliers` counted as found when only `product_suppliers` was listed, and the wait for a complete listing could end early. Each expected table must now be listed under exactly that name, ignoring case.
+
+### Live validation (2026-12-21)
+
+The deployment ran in a demo tenant: `swedencentral`, Azure AI Search Basic, an existing Fabric F4 capacity, both repositories at the pinned commits, after the resource group and the Fabric workspace had been deleted, with the ontology tenant setting on. `-Action Deploy` needed three provisioning passes (the pinned Fabric SDK's `KeyError` on the first, the toolbox 404 on the second) and ended with exit code `0` after 49 minutes, with no warnings. `-Action Deploy -RequireFabricIQ` then re-ran on the existing deployment: it probed first, took 15 minutes and also ended with exit code `0`. `-Action Test -RequireFabricIQ` took 3 minutes, ran 16 rows and ended with exit code `0`.
+
+| IQ | Result |
+|---|---|
+| Foundry IQ | Passed 3 of 3 |
+| Fabric IQ, lakehouse data | Passed 3 of 3 |
+| Fabric IQ, ontology | Passed 5 of 5: the endpoint lists `ask_ontology`, `list_ontology_entities` and `list_ontology_rules`; the entity types Store, Inventory, Product, Supplier and Category exist; the hammer stock (Seattle 30, Tacoma 106), the missing Bellevue row and the supplier lead times (12 and 3 days) come back in natural language |
+| Fabric IQ, data agent | Passed 2 of 3: revenue 126,956.69 with conversion rate 12.25% from its semantic model, and Battery life, Durability and Ease of use with 16 mentions each from its review graph. The ontology question is a known gap (a warning) |
+| Work IQ, Web IQ | Not run |
+
+### Known gaps
+
+- **The sample's data agent cannot use its ontology source.** It answers from its graph and semantic model but says its ontology source is "currently unavailable", while the ontology answers the same questions on its own endpoint. Tried without effect: waiting more than an hour (Microsoft Learn says the ontology context refreshes about every 10 minutes), publishing the agent again, switching it to the preview runtime, which Microsoft lists as adding "Ontology as context" (the message changed to "unreachable", the answer did not), and refreshing the lakehouse's SQL analytics endpoint metadata (all eleven tables were already synced). The agent was then put back on the standard runtime with its original description. The likely cause is that the sample attaches the ontology through the agent's item definition, a source type that Microsoft's published definition schema does not list, and whose own schema URL returns 404. That is a conclusion from the evidence, not a confirmed cause.
+
+### Verification
+
+Claims added in this round were checked on 2026-12-21 against Microsoft Learn and the public definition schemas.
+
+- **Tenant settings.** The ontology needs **Users can create Fabric items** and **Users can create ontology (preview) items**; the data agent needs **Users can use Copilot and other features powered by Azure OpenAI**. A change can take up to 15 minutes in general and up to an hour according to the data agent guide. A read-only availability check and the meaning of `FeatureNotAvailable` on creation are not documented, so the docs call that reading the likely one.
+- **Data agent definition.** The public `dataSource` schema lists `lakehouse_tables`, `lakehouse`, `data_warehouse`, `kusto`, `semantic_model`, `graph`, `mirrored_database` and `mirrored_azure_databricks`, and no ontology. The runtime is `experimental.enableExperimentalFeatures` in the staging settings, changed through `PATCH .../dataAgents/{id}/staging/settings` and applied by `POST .../staging/publish`; a published agent keeps the runtime it was published with.
+- **Data agent runtime.** The standard runtime is the default for new agents. The preview runtime lists "Ontology as context" among its additions.
 
 ## [1.1.0] - 2026-12-18
 
@@ -133,4 +170,4 @@ The sources disagree in places. The pattern quotes status for each access path, 
 - The icon sets used here include a Foundry IQ icon but none for Work IQ, Fabric IQ, Web IQ or Microsoft IQ. Neighbouring product icons and a neutral globe act as visual cues, as the [icon catalog](./docs/assets/icons/README.md) explains.
 - The sample repositories described in `docs/13-live-demo-data.md` (replaced in 1.1.0 by the live deployment page) were read, not deployed. Their steps can change, and IQ Series was updated on the day it was read.
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

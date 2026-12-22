@@ -75,7 +75,7 @@ These apply only if you run `live-demo.ps1`. The script checks every row, so tre
 | Requirement | Why | Source |
 |---|---|---|
 | Paid capacity F2 or higher (or P1 and above) | Ontology MCP and data agents; trial capacity is not supported for operations agents | [Data agents](https://learn.microsoft.com/en-us/fabric/data-science/concept-data-agent), [operations agents](https://learn.microsoft.com/en-us/fabric/real-time-intelligence/operations-agent) |
-| Tenant settings | "Users can create Fabric items" and "Users can create ontology (preview) items" ![Preview](./assets/badges/preview.svg). With the ontology setting off, the live run on 2026-12-18 got `403 FeatureNotAvailable` when it created the ontology | [Ontology settings](https://learn.microsoft.com/en-us/fabric/iq/ontology/overview-tenant-settings) |
+| Tenant settings | "Users can create Fabric items" and "Users can create ontology (preview) items" ![Preview](./assets/badges/preview.svg). With the ontology setting off, the live run on 2026-12-18 got `403 FeatureNotAvailable` when it created the ontology. After the setting was on, the run on 2026-12-21 created it. `-Action Check -ProbeFabricIQ` tells you which case you are in before you deploy | [Ontology settings](https://learn.microsoft.com/en-us/fabric/iq/ontology/overview-tenant-settings) |
 | Read and Build on the semantic model | Needed to generate and query an ontology from a semantic model | [Generate from semantic models](https://learn.microsoft.com/en-us/fabric/iq/ontology/how-to-generate-from-semantic-models) |
 | Copilot and Azure OpenAI switches | Data agents; cross-geo settings outside the US or EU boundary | [Data agent settings](https://learn.microsoft.com/en-us/fabric/data-science/data-agent-tenant-settings) |
 | Nothing extra for Fabric IQ MCP over Power BI | Reports and models need not be on Fabric or Premium capacity | [Fabric IQ MCP](https://learn.microsoft.com/en-us/fabric/iq/connectors/fabric-iq-mcp) |
@@ -207,4 +207,4 @@ Work through it for each IQ you plan to show live. Tick only what you have confi
 
 Next: [03 - Run the demo](./03-run-the-demo.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

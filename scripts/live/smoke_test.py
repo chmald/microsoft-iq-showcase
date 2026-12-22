@@ -5,16 +5,20 @@ environment (it needs mcp, httpx, azure-identity and python-dotenv) and signs in
 Developer CLI, never with the ambient az login.
 
 What it checks, against the questions and facts in ``expectations.json``:
-  Foundry IQ         the Azure AI Search knowledge bases answer through their MCP endpoint, with sources.
-  Fabric IQ data     the lakehouse holds the sample retail tables and the numbers the story quotes. This
-                     reads the lakehouse through the Fabric and OneLake REST APIs, so it works even when
-                     the ontology preview feature is switched off in your tenant.
-  Fabric IQ ontology the ontology MCP endpoint returns the same facts. Needs the ontology preview feature.
+  Foundry IQ            the Azure AI Search knowledge bases answer through their MCP endpoint, with sources.
+  Fabric IQ data        the lakehouse holds the sample retail tables and the numbers the story quotes. This
+                        reads the lakehouse through the Fabric and OneLake REST APIs, so it works even when
+                        the ontology preview feature is switched off in your tenant.
+  Fabric IQ ontology    the ontology MCP endpoint returns the same facts. Needs the ontology preview feature.
+  Fabric IQ data agent  the data agent's MCP endpoint answers a question from the same data. The agent is built
+                        over the ontology, and answering needs Fabric's Copilot tenant setting.
 Work IQ and Web IQ are readiness rows only: they need a Microsoft 365 Copilot license, tenant
 consent and seeded mail (Work IQ) or a preview key (Web IQ), so they are never exercised here.
 
 A check whose prerequisite is missing (a setting, a preview feature the tenant has not enabled, a paused
 Fabric capacity) is skipped and says why; it fails only when a service answers with the wrong content.
+With ``--require-fabric-iq`` a skipped Fabric IQ check fails as well, because a check that could not
+run has not shown the Fabric IQ items are in place.
 """
 from __future__ import annotations
 
@@ -164,6 +168,20 @@ def retrieve_arguments(tool, queries: list[str]) -> dict:
     return {"queries": queries}
 
 
+def agent_tool(tools: list):
+    """The data agent's tool. The sample publishes one, named DataAgent_ followed by the agent's name."""
+    return next((tool for tool in tools if tool.name.startswith("DataAgent_")), tools[0] if tools else None)
+
+
+def data_agent_arguments(tool, question: str) -> dict:
+    """Build the arguments for the data agent's tool from its advertised input schema; the sample passes userQuestion."""
+    properties = (getattr(tool, "inputSchema", None) or {}).get("properties", {})
+    for name in ("userQuestion", "question", "query", "request"):
+        if name in properties:
+            return {name: question}
+    return {"userQuestion": question}
+
+
 def open_session(url: str, scope: str, *, redirects: bool):
     """Open an authenticated MCP session over streamable HTTP, signed in through azd for the target tenant."""
     from contextlib import asynccontextmanager
@@ -298,6 +316,43 @@ async def run_fabric(checks: list[dict], timeout: int, skip_reason: str = "") ->
     return outcomes
 
 
+async def run_fabric_agent(checks: list[dict], timeout: int, skip_reason: str = "") -> list[Outcome]:
+    """Ask the Fabric data agent questions through its MCP endpoint; it answers from the ontology, graph and semantic model."""
+    url = setting("FABRIC_DATA_AGENT_MCP_URL")
+    outcomes = [Outcome(check["id"], "Fabric IQ data agent", check["name"]) for check in checks]
+    if not url or skip_reason:
+        for outcome in outcomes:
+            outcome.detail = skip_reason if url else (
+                "FABRIC_DATA_AGENT_MCP_URL is not set, so the data agent was not created. The agent is built over the ontology, "
+                "so a missing ontology explains it; see the live deployment guide")
+        return outcomes
+    for check, outcome in zip(checks, outcomes):
+        started = time.monotonic()
+
+        async def call(check=check):
+            async with open_session(url, FABRIC_SCOPE, redirects=True) as session:
+                tool = agent_tool((await session.list_tools()).tools)
+                if tool is None:
+                    raise RuntimeError("the endpoint exposes no tools")
+                result = await session.call_tool(
+                    tool.name, data_agent_arguments(tool, check["question"]), read_timeout_seconds=timedelta(seconds=timeout)
+                )
+                if getattr(result, "isError", False):
+                    raise RuntimeError(result_text(result)[:300])
+                return result_text(result)
+
+        try:
+            text = await with_retries(call, attempts=3)
+            outcome.status, outcome.detail = evaluate(text, check)
+            outcome.excerpt = excerpt(text, check.get("expectAll", []) + check.get("expectAny", []))
+            if outcome.status == "FAIL" and check.get("knownGap"):
+                outcome.status, outcome.detail = "WARN", f"known gap: {check['knownGap']} ({outcome.detail})"
+        except Exception as error:  # noqa: BLE001
+            outcome.status, outcome.detail = "FAIL", f"{type(error).__name__}: {str(error)[:200]}"
+        outcome.seconds = round(time.monotonic() - started, 1)
+    return outcomes
+
+
 def azd_token(scope: str) -> str:
     from azure.identity import AzureDeveloperCliCredential
 
@@ -406,6 +461,14 @@ def readiness_rows() -> list[Outcome]:
     ]
 
 
+def require_fabric_iq(outcomes: list[Outcome]) -> None:
+    """Turn every skipped Fabric IQ check into a failure: a check that could not run has verified nothing."""
+    for outcome in outcomes:
+        if outcome.area.startswith("Fabric IQ") and outcome.status == "SKIP":
+            outcome.status = "FAIL"
+            outcome.detail = f"required (--require-fabric-iq) but not verified: {outcome.detail}"
+
+
 def print_table(outcomes: list[Outcome]) -> None:
     for o in outcomes:
         print(f"[{o.status:<4}] {o.id:<10} {o.seconds:>6.1f}s  {o.area}: {o.name}")
@@ -428,6 +491,9 @@ def main(argv: list[str] | None = None) -> int:
                         help="Search REST api-version for the knowledge base MCP endpoint. The default is the one the pinned sample's notebooks use; "
                              "Microsoft Learn's current guidance names newer versions, so pass one if this one has been retired.")
     parser.add_argument("--json-out", help="Write the results to this JSON file.")
+    parser.add_argument("--require-fabric-iq", action="store_true",
+                        help="Fail, instead of skipping, every Fabric IQ check that could not run (no ontology or data agent, "
+                             "or a paused capacity). Use it when the Fabric IQ items must be in place.")
     args = parser.parse_args(argv)
 
     load_settings(Path(args.env_file))
@@ -438,11 +504,14 @@ def main(argv: list[str] | None = None) -> int:
         outcomes += asyncio.run(run_foundry(expectations["foundryIq"], args.timeout, args.kb_api_version))
     if args.only in ("all", "fabric"):
         data = run_fabric_data(expectations.get("fabricData", []), args.table_wait)
-        paused = any(o.detail == CAPACITY_NOT_RUNNING for o in data)
+        reason = CAPACITY_NOT_RUNNING if any(o.detail == CAPACITY_NOT_RUNNING for o in data) else ""
         outcomes += data
-        outcomes += asyncio.run(run_fabric(expectations["fabricIq"], args.timeout, CAPACITY_NOT_RUNNING if paused else ""))
+        outcomes += asyncio.run(run_fabric(expectations["fabricIq"], args.timeout, reason))
+        outcomes += asyncio.run(run_fabric_agent(expectations.get("fabricAgent", []), args.timeout, reason))
     if args.only == "all":
         outcomes += readiness_rows()
+    if args.require_fabric_iq:
+        require_fabric_iq(outcomes)
 
     print_table(outcomes)
     if args.json_out:

@@ -84,14 +84,16 @@ Every evidence item has `id`, `kind`, `icon`, `title`, `snippet`, `meta` and `ci
 | `-Only` | `all` | `Test` only: run `all` checks, or only the `foundry` or `fabric` checks |
 | `-SkipFabric` | off | Ignore the Fabric option in the identifiers file and deploy without Fabric items |
 | `-SkipIqSeries` | off | Do not seed the IQ Series sample or write its cookbook settings |
+| `-RequireFabricIQ` | off | Treat the Fabric IQ items as required. `Deploy` stops before provisioning when Fabric refuses to create an ontology or a data agent, and `Test` fails, instead of skipping, every Fabric IQ check that could not run. It cannot be combined with `-SkipFabric`, a `fabric` option of `none`, or `-Only foundry` |
+| `-ProbeFabricIQ` | off | `Check` only: create and then delete a throwaway ontology and data agent in the Fabric workspace, to learn whether your tenant lets Fabric create them. It needs the workspace, so it reports "no workspace yet" until a `Deploy` has created one |
 | `-ShowIds` | off | Print full identifiers. By default every GUID is masked, which is safer on a shared screen |
 | `-Force` | off | `Teardown` only: skip the typed confirmation |
 
 | `-Action` | Changes anything? | What it does |
 |---|---|---|
 | `Plan` | No, and makes no network calls | Prints the resolved settings, the pinned sources and the steps |
-| `Check` | No | Preflight: tools, identity, subscription, roles, providers, quota, Fabric and Work IQ readiness |
-| `Deploy` | Yes | Runs `Check`, fetches the pinned sources, provisions, seeds the IQ Series sample, writes settings, records outputs |
+| `Check` | No (with `-ProbeFabricIQ` it briefly creates and deletes two throwaway Fabric items) | Preflight: tools, identity, subscription, roles, providers, quota, Fabric and Work IQ readiness |
+| `Deploy` | Yes | Runs `Check`, fetches the pinned sources, makes sure the Fabric workspace exists and probes whether Fabric will create the IQ items there (an existing capacity only), provisions, seeds the IQ Series sample, writes settings, records outputs |
 | `Test` | No | Runs the live smoke test against the deployed environment |
 | `Pause` | Yes | Suspends the Fabric capacity so its hourly billing stops |
 | `Resume` | Yes | Starts the Fabric capacity again |
@@ -100,7 +102,7 @@ Every evidence item has `id`, `kind`, `icon`, `title`, `snippet`, `meta` and `ci
 | Exit code | Meaning |
 |---|---|
 | `0` | The action completed |
-| `1` | It stopped on an error, or `Check` found a `FAIL` row |
+| `1` | It stopped on an error, or `Check` found a `FAIL` row. With `-RequireFabricIQ`, `Deploy` also stops here, before provisioning, when Fabric refuses to create an ontology or a data agent |
 | `2` | `Deploy` finished the Azure side, but a Fabric item is missing or a step of the sample's hook still failed after the last pass. The output says which, and what to change before you re-run |
 
 ### The `deployment` group
@@ -185,6 +187,7 @@ The script sets these for the tools it starts, and removes the seeder values whe
 | `--table-wait` | `180` | Seconds to keep listing the lakehouse tables until every expected one appears. For a while after a Fabric capacity resumes, Fabric lists only some of them. `0` lists once |
 | `--kb-api-version` | `2026-05-01-preview` ![Preview](./assets/badges/preview.svg) | The Search REST api-version for the knowledge base MCP endpoint. The default is the version the pinned sample's notebooks use. Microsoft Learn's current guidance names newer versions, so pass one if this one has been retired |
 | `--json-out` | none | Write the results to this JSON file |
+| `--require-fabric-iq` | off | Fail, instead of skip, every Fabric IQ check that could not run: no ontology or data agent was created, or the capacity is paused. A check with a `knownGap` stays a warning. `live-demo.ps1 -RequireFabricIQ` passes it |
 
 The smoke test reads these settings from that `.env` file, then from the process environment.
 
@@ -193,6 +196,7 @@ The smoke test reads these settings from that `.env` file, then from the process
 | `AZURE_TENANT_ID` | The tenant it signs in to through azd |
 | `AZURE_AI_SEARCH_SERVICE_ENDPOINT` | The Azure AI Search endpoint that hosts the knowledge bases |
 | `FABRIC_ONTOLOGY_MCP_URL` | The ontology's MCP endpoint. Without it the ontology checks are skipped |
+| `FABRIC_DATA_AGENT_MCP_URL` | The data agent's MCP endpoint. Without it the data agent checks are skipped |
 | `FABRIC_WORKSPACE_ID` | The Fabric workspace the sample created. Without it the lakehouse data checks are skipped |
 | `WEB_IQ_KEY` | Your Web IQ preview key ![Preview](./assets/badges/preview.svg). Only its presence is reported, and the key is never printed. It is a secret: keep it in the sample's gitignored `.env` |
 
@@ -211,6 +215,7 @@ A check is skipped, and its row says why, when a setting it needs is missing or 
 | `expectations.json` | `foundryIq` | Checks against the knowledge bases |
 | `expectations.json` | `fabricData` | Checks against the lakehouse tables and rows, read through the Fabric and OneLake REST APIs. These need no ontology |
 | `expectations.json` | `fabricIq` | Checks against the ontology ![Preview](./assets/badges/preview.svg), which needs the ontology feature to be enabled in the tenant |
+| `expectations.json` | `fabricAgent` | Questions for the Fabric data agent ![Preview](./assets/badges/preview.svg), which is built over the ontology |
 
 Every check in `expectations.json` has these fields.
 
@@ -218,9 +223,11 @@ Every check in `expectations.json` has these fields.
 |---|---|
 | `id` | A unique label such as `FABRIC-2` |
 | `name` | What the check proves, in words |
-| `type` | `tools` lists a knowledge base's tools, `retrieve` queries a knowledge base, `tool` calls an ontology tool, `tables` lists a lakehouse's Delta tables, `rows` joins and compares lakehouse rows |
+| `type` | `tools` lists a knowledge base's tools, `retrieve` queries a knowledge base, `tool` calls an ontology tool, `agent` asks the data agent a question, `tables` lists a lakehouse's Delta tables, `rows` joins and compares lakehouse rows |
 | `knowledgeBase` | The knowledge base to ask, for `tools` and `retrieve` |
 | `queries` | The questions for `retrieve` |
+| `question` | The question for `agent`, sent as the data agent tool's `userQuestion` argument |
+| `knownGap` | For `agent`: a note about a limitation you know about. A wrong answer then becomes a warning that carries the note, instead of a failure. A right answer still passes, so a gap that closes needs no edit, and an error still fails |
 | `tool` | The tool name for `tool` |
 | `arguments` | The tool arguments for `tool`, for example the natural-language `request` |
 | `lakehouse` | The lakehouse to read, for `tables` and `rows` |

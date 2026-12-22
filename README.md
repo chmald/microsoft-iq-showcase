@@ -17,7 +17,7 @@
   <img src="./docs/assets/badges/offline.svg" alt="click-through: offline">
   <img src="./docs/assets/badges/one-command.svg" alt="deploy: one command">
   <img src="./docs/assets/badges/sample-data.svg" alt="data: Microsoft sample data">
-  <img src="./docs/assets/badges/live-tested-iqs.svg" alt="live-tested: Foundry IQ and Fabric data">
+  <img src="./docs/assets/badges/live-tested-iqs.svg" alt="live-tested: Foundry IQ and Fabric IQ">
   <img src="./docs/assets/badges/not-live-tested-iqs.svg" alt="not live-tested: Work IQ and Web IQ">
   <img src="./docs/assets/badges/work-iq.svg" alt="Microsoft IQ: Work IQ">
   <img src="./docs/assets/badges/fabric-iq.svg" alt="Microsoft IQ: Fabric IQ">
@@ -146,7 +146,7 @@ git check-ignore -v demo-ids.local.json
 ./scripts/live/live-demo.ps1 -Action Plan
 ./scripts/live/live-demo.ps1 -Action Check
 
-# 4. Deploy (about 30 minutes the first time; see docs/13) and test.
+# 4. Deploy (about 30 to 50 minutes the first time; see docs/13) and test.
 ./scripts/live/live-demo.ps1 -Action Deploy
 ./scripts/live/live-demo.ps1 -Action Test
 
@@ -161,21 +161,24 @@ git check-ignore -v demo-ids.local.json
 | A cheaper or bigger Search tier | `deployment.searchSku` (default `basic`) |
 | Reuse a Fabric capacity you already have | `deployment.fabric` = `existing`, plus `fabricCapacityName` and `fabricCapacityResourceGroup` |
 | No Fabric at all | `-SkipFabric` |
+| Stop before provisioning, and fail the test, when the Fabric ontology or data agent is missing | `-RequireFabricIQ` on `Deploy` and `Test` |
+| Find out whether your tenant lets Fabric create an ontology and a data agent | `-Action Check -ProbeFabricIQ` (it creates and deletes two throwaway items, so it needs the workspace a first `Deploy` creates) |
 
 > [!NOTE]
-> The deployment above covers Foundry IQ and the Fabric lakehouse data. The Fabric ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2, names the setting and skips the ontology checks. **Work IQ** needs three emails that you send by hand, a Microsoft 365 Copilot licence and tenant consent, and **Web IQ** needs a key from its preview. Neither is automated; [13](./docs/13-live-deployment.md) explains how to add them. If you cannot run PowerShell or azd, [13b](./docs/13b-manual-deployment.md) shows the same steps with plain commands and the portal. This pattern ships no infrastructure of its own: it runs Microsoft's templates at the pinned commits in [`scripts/live/upstream.lock.json`](./scripts/live/upstream.lock.json).
+> The deployment above covers Foundry IQ, the Fabric lakehouse data, the ontology and the data agent. The ontology needs a tenant setting that only a Fabric administrator can switch on; without it `Deploy` finishes with exit code 2 and names the setting, unless you pass `-RequireFabricIQ`, which stops it before anything is provisioned. One gap remains in Microsoft's sample: its data agent answers from its graph and semantic model but reports its ontology source as unavailable, so that check is a warning ([04](./docs/04-testing.md#the-data-agent-and-its-ontology-source)). **Work IQ** needs three emails that you send by hand, a Microsoft 365 Copilot licence and tenant consent, and **Web IQ** needs a key from its preview. Neither is automated; [13](./docs/13-live-deployment.md) explains how to add them. If you cannot run PowerShell or azd, [13b](./docs/13b-manual-deployment.md) shows the same steps with plain commands and the portal. This pattern ships no infrastructure of its own: it runs Microsoft's templates at the pinned commits in [`scripts/live/upstream.lock.json`](./scripts/live/upstream.lock.json).
 
 ## Live validation
 
-The deployment above was run for real on 2026-12-18 in a demo tenant (`swedencentral`, Azure AI Search Basic, an existing Fabric F2 capacity), and the smoke test was run against it. Six checks passed and none failed. Four were blocked by a Fabric tenant setting, and two need things only your own tenant has. [04 - Testing](./docs/04-testing.md#live-validation) lists every row and what was fixed along the way.
+The deployment above was run for real on 2026-12-21 in a demo tenant (`swedencentral`, Azure AI Search Basic, an existing Fabric F4 capacity) after a full teardown, and the smoke test was run against it with `-RequireFabricIQ`. Thirteen checks passed and none failed. One is a known gap in the sample's data agent, and two need things only your own tenant has. An earlier run on 2026-12-18 had the ontology tenant setting off, and the four ontology checks were blocked. [04 - Testing](./docs/04-testing.md#live-validation) lists every row and what was fixed along the way.
 
-<a href="./docs/assets/evidence/live-validation.png"><img src="./docs/assets/evidence/live-validation.png" width="900" alt="Live validation result: 6 passed, 0 failed, 4 blocked by a tenant setting, 2 not run"></a>
+<a href="./docs/assets/evidence/live-validation.png"><img src="./docs/assets/evidence/live-validation.png" width="900" alt="Live validation result: 13 passed, 0 failed, 1 known gap, 2 not run"></a>
 
 | IQ | Result on Microsoft's sample data |
 |---|---|
 | <img src="./docs/assets/icons/foundry-iq.svg" width="20" alt=""/> Foundry IQ | ✅ Passed: the HR knowledge base answers a role question from the role library, and the NASA knowledge base answers with cited sources |
 | <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, lakehouse data | ✅ Passed: the hammer is at 30 available in Seattle and 106 in Tacoma, three stores do not stock it, and the suppliers' lead times are 12 and 3 days |
-| <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, ontology ![Preview](./docs/assets/badges/preview.svg) | ⚠️ Blocked: the tenant setting for ontology items was off, so Fabric refused to create it |
+| <img src="./docs/assets/icons/fabric.svg" width="20" alt=""/> Fabric IQ, ontology ![Preview](./docs/assets/badges/preview.svg) | ✅ Passed: the ontology endpoint returns the same stock numbers and lead times in natural language |
+| <img src="./docs/assets/icons/fabric-data-agent.svg" width="20" alt=""/> Fabric IQ, data agent ![Preview](./docs/assets/badges/preview.svg) | ✅ Passed from its semantic model and review graph. ⚠️ Known gap: it reports its ontology source as unavailable |
 | <img src="./docs/assets/icons/m365-people.svg" width="20" alt=""/> Work IQ | ⏳ Not run: needs a Copilot licence, tenant consent and three seeded emails |
 | <img src="./docs/assets/icons/web-globe.svg" width="20" alt=""/> Web IQ | ⏳ Not run: needs a key from the preview ![Preview](./docs/assets/badges/preview.svg) |
 
@@ -215,4 +218,4 @@ Commit the repository as it is. `.gitignore` excludes populated identifiers (`de
 
 ---
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

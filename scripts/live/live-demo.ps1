@@ -17,6 +17,8 @@
   Actions
     Plan      Print the resolved settings and the steps. Makes no network calls.
     Check     Read-only preflight: tools, identity, subscription, roles, quota, Fabric, Work IQ readiness.
+              With -ProbeFabricIQ it also creates and deletes a throwaway Fabric item to learn whether
+              ontologies and data agents can be created in your workspace.
     Deploy    Check, fetch the pinned sources, provision, seed, write settings, record outputs.
     Test      Run the live smoke test (Foundry IQ and Fabric IQ) against the deployed environment.
     Pause     Suspend the Fabric capacity (stops its hourly billing).
@@ -37,6 +39,14 @@
 
 .PARAMETER ShowIds
   Print full identifiers instead of masked ones (the default masks GUIDs, which is safer when sharing a screen).
+
+.PARAMETER RequireFabricIQ
+  Treat the Fabric IQ items (ontology and data agent) as required. Deploy stops before provisioning when Fabric will not
+  create an ontology or a data agent in this tenant, and Test fails instead of skipping any Fabric check it cannot run.
+
+.PARAMETER ProbeFabricIQ
+  Check only: create and delete a throwaway ontology and data agent in the demo workspace to see whether the tenant allows them.
+  Deploy does the same once its workspace exists, which is the case with an existing Fabric capacity.
 
 .PARAMETER Force
   Teardown only: skip the typed confirmation.
@@ -61,6 +71,8 @@ param(
     [switch]$SkipFabric,
     [switch]$SkipIqSeries,
     [switch]$ShowIds,
+    [switch]$RequireFabricIQ,
+    [switch]$ProbeFabricIQ,
     [switch]$Force
 )
 
@@ -177,6 +189,12 @@ function Read-Config {
     }
     if ($cfg.FabricMode -notin 'create', 'existing', 'none') {
         throw "deployment.fabric must be create, existing or none (found '$($cfg.FabricMode)')."
+    }
+    if ($RequireFabricIQ -and $cfg.FabricMode -eq 'none') {
+        throw '-RequireFabricIQ needs Fabric items: remove -SkipFabric, or set deployment.fabric to create or existing.'
+    }
+    if ($RequireFabricIQ -and $Only -eq 'foundry') {
+        throw '-RequireFabricIQ cannot be combined with -Only foundry, which never looks at Fabric.'
     }
     if ($cfg.FabricMode -eq 'existing' -and (-not $cfg.FabricCapacity -or -not $cfg.FabricCapacityRg)) {
         throw "deployment.fabric is 'existing': set deployment.fabricCapacityName and deployment.fabricCapacityResourceGroup."
@@ -339,20 +357,23 @@ function Set-CapacityState([ValidateSet('resume', 'suspend')][string]$Verb) {
     if ($state -ne $wanted) { throw "Capacity '$($target.Name)' did not reach $wanted within 10 minutes (last state: $state)." }
 }
 
-function Initialize-FabricWorkspace {
-    $name = $Lock.fabric.workspaceName
-    if (-not $script:FabricCapacityId) { throw "The Fabric capacity '$($Cfg.FabricCapacity)' was not resolved. Run -Action Check and fix any FAIL rows." }
-    $workspaces = @()
+function Get-FabricWorkspaceByName([string]$Name) {
     $uri = "$FabricBase/workspaces"
     for ($page = 0; $uri -and $page -lt 50; $page++) {
         $r = Invoke-Api $uri $FabricScope
         if ($r.Status -ne 200) { throw "Cannot list Fabric workspaces (HTTP $($r.Status)): $(Get-ErrorText $r)" }
-        $workspaces += @($r.Body.value)
+        $found = @($r.Body.value | Where-Object { $_.displayName -eq $Name })
+        if ($found.Count -gt 0) { return $found[0] }
         $uri = if ($r.Body.PSObject.Properties['continuationUri'] -and $r.Body.continuationUri) { $r.Body.continuationUri } else { $null }
     }
-    $existing = @($workspaces | Where-Object { $_.displayName -eq $name })
-    if ($existing.Count -gt 0) {
-        $workspace = $existing[0]
+    $null
+}
+
+function Initialize-FabricWorkspace {
+    $name = $Lock.fabric.workspaceName
+    if (-not $script:FabricCapacityId) { throw "The Fabric capacity '$($Cfg.FabricCapacity)' was not resolved. Run -Action Check and fix any FAIL rows." }
+    $workspace = Get-FabricWorkspaceByName $name
+    if ($workspace) {
         if ($workspace.PSObject.Properties['capacityId'] -and $workspace.capacityId -and $workspace.capacityId -ne $script:FabricCapacityId) {
             throw "A Fabric workspace named '$name' already exists on a different capacity. Rename or delete it, or set deployment.fabric to create."
         }
@@ -363,6 +384,114 @@ function Initialize-FabricWorkspace {
     if ($created.Status -notin 200, 201) { throw "Could not create the Fabric workspace '$name' on capacity '$($Cfg.FabricCapacity)' (HTTP $($created.Status)): $(Get-ErrorText $created)" }
     Write-Note "created the Fabric workspace '$name' on capacity '$($Cfg.FabricCapacity)'"
     $created.Body.id
+}
+
+# The sample records what it creates in its .env, its scripts trust those values, and the completeness check after provisioning
+# only asks whether an identifier is present. Identifiers of items in a deleted workspace must therefore not survive into a new
+# one: keep the tenant, workspace and capacity values this script manages and drop the other identifiers and links.
+function Get-FabricItemKeys([System.Collections.IDictionary]$DotEnv) {
+    @($DotEnv.Keys | Where-Object { $_ -match '^FABRIC_.*(_ID|_URL)$' -and $_ -notin 'FABRIC_TENANT_ID', 'FABRIC_WORKSPACE_ID', 'FABRIC_CAPACITY_ID' })
+}
+
+function Remove-DotEnvKeys([string]$Path, [string[]]$Keys) {
+    if ($Keys.Count -eq 0 -or -not (Test-Path $Path)) { return }
+    $pattern = '^\s*(' + (($Keys | ForEach-Object { [regex]::Escape($_) }) -join '|') + ')\s*='
+    Set-Content -Path $Path -Value @(Get-Content $Path | Where-Object { $_ -notmatch $pattern }) -Encoding utf8NoBOM
+}
+
+function Clear-StaleFabricIdentifiers {
+    $path = Join-Path $DeepDive '.env'
+    $stale = @(Get-FabricItemKeys (Read-DotEnv $path))
+    if ($stale.Count -eq 0) { return }
+    Remove-DotEnvKeys $path $stale
+    Write-Note "removed $($stale.Count) Fabric item identifiers from the sample's .env, because the items they name are gone"
+}
+
+function Get-FabricIqFix([string]$Kind) {
+    switch ($Kind) {
+        'ontology' { 'In the Fabric admin portal, open Tenant settings and enable "Users can create ontology (preview) items" (and confirm "Users can create Fabric items" is on). A change can take up to 15 minutes, so run -Action Check -ProbeFabricIQ until this passes, then re-run -Action Deploy.' }
+        default { 'Enable "Users can create Fabric items" in the Fabric admin portal. Answering questions also needs "Users can use Copilot and other features powered by Azure OpenAI" and a capacity of F2 or larger; a change can take up to an hour.' }
+    }
+}
+
+# Fabric's error bodies carry the useful sentence in moreDetails or message; the rest is request bookkeeping.
+function Get-FabricErrorMessage($Response) {
+    $body = $Response.Body
+    if ($body -and $body -isnot [string]) {
+        if ($body.PSObject.Properties['moreDetails'] -and @($body.moreDetails).Count -gt 0) { return [string]@($body.moreDetails)[0].message }
+        if ($body.PSObject.Properties['message']) { return [string]$body.message }
+    }
+    Get-ErrorText $Response
+}
+
+# Fabric answers 403 FeatureNotAvailable when it will not create an item type; for the ontology that is most likely its tenant
+# setting being off. The documentation names no read-only way to ask, and an empty create request is rejected as invalid input
+# whether or not the feature is on, so the probe creates a throwaway item and deletes it again. Item names stay letters and digits:
+# the ontology rejects a hyphen in its name with 400 InvalidInput, which would hide the answer to the question being asked.
+function Test-FabricItemType([string]$WorkspaceId, [string]$Collection, [string]$ProbeName) {
+    $uri = "$FabricBase/workspaces/$WorkspaceId/$Collection"
+    $created = $null
+    try {
+        $r = Invoke-Api $uri $FabricScope 'POST' @{ displayName = $ProbeName; description = 'Temporary availability probe. Safe to delete.' }
+        $code = if ($r.Body -and $r.Body.PSObject.Properties['errorCode']) { [string]$r.Body.errorCode } else { '' }
+        if ($r.Status -in 200, 201) {
+            $created = $r.Body.id
+            return [pscustomobject]@{ State = 'available'; Detail = 'a throwaway item was created and deleted' }
+        }
+        if ($r.Status -eq 202) {
+            for ($i = 0; $i -lt 12 -and -not $created; $i++) {
+                Start-Sleep -Seconds 5
+                $found = @((Invoke-Api $uri $FabricScope).Body.value | Where-Object { $_.displayName -eq $ProbeName })
+                if ($found.Count -gt 0) { $created = $found[0].id }
+            }
+            return [pscustomobject]@{ State = 'available'; Detail = $(if ($created) { 'a throwaway item was created and deleted' } else { "the create was accepted; delete '$ProbeName' in the Fabric portal if it appears" }) }
+        }
+        if ($r.Status -eq 403 -and $code -eq 'FeatureNotAvailable') { return [pscustomobject]@{ State = 'blocked'; Detail = 'Fabric answered 403 FeatureNotAvailable' } }
+        if ($code -eq 'CapacityNotActive') { return [pscustomobject]@{ State = 'paused'; Detail = 'the Fabric capacity is not running' } }
+        [pscustomobject]@{ State = 'unknown'; Detail = "HTTP $($r.Status) $code $(Get-FabricErrorMessage $r)".Trim() }
+    } finally {
+        if ($created) {
+            $d = Invoke-Api "$uri/$created" $FabricScope 'DELETE'
+            if ($d.Status -notin 200, 204) { Write-Host "    Could not delete the probe item '$ProbeName' (HTTP $($d.Status)); delete it in the Fabric portal." -ForegroundColor Yellow }
+        }
+    }
+}
+
+function Test-FabricIq([string]$WorkspaceId, [ValidateSet('WARN', 'FAIL')][string]$BlockedStatus = 'FAIL') {
+    $states = @{}
+    foreach ($p in @(@{ Check = 'ontology'; Collection = 'ontologies'; Name = 'ZzProbeOntologyDeleteMe'; Fix = 'ontology' },
+                     @{ Check = 'data agent'; Collection = 'dataAgents'; Name = 'ZzProbeDataAgentDeleteMe'; Fix = 'dataAgent' })) {
+        $r = Test-FabricItemType $WorkspaceId $p.Collection $p.Name
+        $states[$p.Check] = $r.State
+        switch ($r.State) {
+            'available' { Add-Result 'Fabric IQ' $p.Check 'PASS' $r.Detail }
+            'blocked'   { Add-Result 'Fabric IQ' $p.Check $BlockedStatus "$($r.Detail); this tenant does not allow it yet" (Get-FabricIqFix $p.Fix) }
+            'paused'    { Add-Result 'Fabric IQ' $p.Check 'INFO' "$($r.Detail); run -Action Resume and probe again" }
+            default     { Add-Result 'Fabric IQ' $p.Check 'WARN' "could not be checked: $($r.Detail)" }
+        }
+    }
+    [pscustomobject]@{ Ontology = $states['ontology']; DataAgent = $states['data agent'] }
+}
+
+# The opt-in probe of Check: the workspace must already exist, because nothing can be created in a workspace that is not there.
+function Test-FabricIqProbe {
+    $name = $Lock.fabric.workspaceName
+    try { $workspace = Get-FabricWorkspaceByName $name } catch { Add-Result 'Fabric IQ' 'probe' 'WARN' "could not list the Fabric workspaces: $($_.Exception.Message.Split("`n")[0])"; return }
+    if (-not $workspace) { Add-Result 'Fabric IQ' 'probe' 'INFO' "no workspace named '$name' yet; Deploy probes as soon as it has created one"; return }
+    $null = Test-FabricIq $workspace.id 'FAIL'
+}
+
+# With -RequireFabricIQ, stop before the long provisioning step when Fabric will not create an ontology or a data agent. A probe
+# that could not settle the question does not stop it: the completeness check after provisioning still reports any missing item.
+function Assert-FabricIqAvailable($Probe) {
+    if (-not $RequireFabricIQ) { return }
+    $items = @(
+        @{ Label = 'an ontology'; State = $Probe.Ontology; Fix = 'ontology' }
+        @{ Label = 'a data agent'; State = $Probe.DataAgent; Fix = 'dataAgent' }
+    )
+    $blocked = @($items | Where-Object { $_.State -eq 'blocked' })
+    if ($blocked.Count -eq 0) { return }
+    throw "Fabric IQ is required (-RequireFabricIQ), but Fabric will not create $($blocked.Label -join ' or ') in this workspace, so nothing was provisioned. $(($blocked | ForEach-Object { Get-FabricIqFix $_.Fix }) -join ' ')"
 }
 
 # ----------------------------------------------------------------------------------------------
@@ -519,6 +648,7 @@ function Invoke-Check {
             Test-Providers
             Test-Quota
             Test-Fabric
+            if ($ProbeFabricIQ -and $Cfg.FabricMode -ne 'none') { Test-FabricIqProbe }
         }
         Test-WorkIqReadiness
     }
@@ -675,9 +805,11 @@ function Get-MissingFabricSettings {
 }
 
 # The sample's post-provision hook carries on after a failed script and only prints its traceback, so read the failed scripts
-# from the output. A failure caused by the ontology tenant setting is final, and so is a toolbox update that Foundry rejects
-# with "Project not found" (it cleared only about half an hour after the project was created, so retrying inside the run is
-# wasted time). Anything else is worth another pass because every step is idempotent.
+# from the output. A failure caused by the ontology tenant setting is final, because only an administrator can fix it. A toolbox
+# step that Foundry rejects with a 404 ("Project not found" or "Subdomain does not map to a resource") is retried like any other
+# step but reported on its own: a new project's data plane became reachable about half an hour after the project was created, so
+# the last pass of a long deployment usually clears it and an early pass does not. Anything else is worth another pass because
+# every step is idempotent.
 function Get-FailedHookScript([string[]]$Lines) {
     $failed = [System.Collections.Generic.List[object]]::new()
     for ($i = 0; $i -lt $Lines.Count; $i++) {
@@ -697,8 +829,8 @@ function Get-FailedHookScript([string[]]$Lines) {
             }
             $kind = ''
             if ($detail -match 'FeatureNotAvailable|The feature is not available|FABRIC_ONTOLOGY_ID is required') { $kind = 'tenant' }
-            elseif ($script -eq 'create-toolbox-foundryiq.py' -and $detail -match 'Project not found') { $kind = 'toolbox' }
-            $failed.Add([pscustomobject]@{ Script = $script; Kind = $kind; Final = [bool]$kind })
+            elseif ($script -eq 'create-toolbox-foundryiq.py' -and $detail -match 'Project not found|Subdomain does not map to a resource') { $kind = 'toolbox' }
+            $failed.Add([pscustomobject]@{ Script = $script; Kind = $kind; Final = ($kind -eq 'tenant') })
         }
         $i = [Math]::Max($i, $j - 1)
     }
@@ -710,9 +842,11 @@ function Get-PassVerdict([string[]]$Lines, [string[]]$Missing, [string]$Previous
     $found = @(Get-FailedHookScript $Lines)
     $retry = @($found | Where-Object { -not $_.Final } | ForEach-Object { $_.Script } | Sort-Object -Unique)
     $blocked = @($found | Where-Object { $_.Kind -eq 'toolbox' } | ForEach-Object { $_.Script } | Sort-Object -Unique)
+    # The toolbox waits for Foundry, not for anything an administrator can change, so it cannot keep a tenant-setting stop from being final.
+    $others = @($retry | Where-Object { $_ -notin $blocked })
     $signature = (@($Missing) + $retry) -join ','
     if ($Missing.Count -eq 0 -and $retry.Count -eq 0) { return [pscustomobject]@{ Done = $true; Reason = ''; Retry = @(); Blocked = $blocked; Signature = $signature } }
-    if ($retry.Count -eq 0 -and (($Lines -join "`n") -match 'FeatureNotAvailable|The feature is not available')) {
+    if ($Missing.Count -gt 0 -and $others.Count -eq 0 -and (($Lines -join "`n") -match 'FeatureNotAvailable|The feature is not available')) {
         return [pscustomobject]@{ Done = $true; Reason = 'FeatureNotAvailable'; Retry = @(); Blocked = $blocked; Signature = $signature }
     }
     if ($signature -eq $Previous) { return [pscustomobject]@{ Done = $true; Reason = 'NoProgress'; Retry = $retry; Blocked = $blocked; Signature = $signature } }
@@ -739,7 +873,7 @@ function Invoke-Provision {
             # A clean exit proves nothing, because the hook carries on after a failed script: read its failures and check the Fabric identifiers.
             $missing = @(Get-MissingFabricSettings)
             $verdict = Get-PassVerdict $captured.ToArray() $missing $previous
-            $result = [pscustomobject]@{ Missing = $missing; Failed = @($verdict.Retry); Blocked = @($verdict.Blocked); Reason = $verdict.Reason }
+            $result = [pscustomobject]@{ Missing = $missing; Failed = @($verdict.Retry | Where-Object { $_ -notin $verdict.Blocked }); Blocked = @($verdict.Blocked); Reason = $verdict.Reason }
             if ($verdict.Done) { return $result }
             $previous = $verdict.Signature
             $unfinished = @($missing) + @($verdict.Retry)
@@ -755,10 +889,11 @@ function Write-DeployWarning($Result) {
         switch ($Result.Reason) {
             'FeatureNotAvailable' {
                 Write-Host '  Microsoft Fabric refused to create an item with "FeatureNotAvailable", which Fabric marks as not retriable.' -ForegroundColor Yellow
-                Write-Host '  The ontology is a preview feature that a Fabric administrator must switch on: Fabric admin portal > Tenant settings >' -ForegroundColor Yellow
-                Write-Host '  "Users can create ontology (preview) items" (also "Users can create Fabric items" and, for the data agent,' -ForegroundColor Yellow
-                Write-Host '  "Users can use Copilot and other features powered by Azure OpenAI"). Then re-run -Action Deploy:' -ForegroundColor Yellow
-                Write-Host '  it continues from the lakehouse and tables that already exist.' -ForegroundColor Yellow
+                Write-Host '  For the ontology this most likely means a tenant setting is off. Ask a Fabric administrator to open Tenant settings in the' -ForegroundColor Yellow
+                Write-Host '  Fabric admin portal and enable "Users can create ontology (preview) items" (and confirm "Users can create Fabric items" is on).' -ForegroundColor Yellow
+                Write-Host '  A change can take up to 15 minutes: run -Action Check -ProbeFabricIQ until it passes, then re-run -Action Deploy, which continues' -ForegroundColor Yellow
+                Write-Host '  from the lakehouse and tables that already exist. The data agent is built from the ontology, so it follows; answering questions' -ForegroundColor Yellow
+                Write-Host '  also needs "Users can use Copilot and other features powered by Azure OpenAI".' -ForegroundColor Yellow
             }
             'NoProgress' { Write-Host '  Two passes in a row created nothing new. Read the Fabric step output above, then re-run -Action Deploy.' -ForegroundColor Yellow }
             default { Write-Host '  Four passes did not complete the Fabric items. Read the Fabric step output above, then re-run -Action Deploy.' -ForegroundColor Yellow }
@@ -769,10 +904,10 @@ function Write-DeployWarning($Result) {
         Write-Host '  Read the traceback above them, fix the cause, then re-run -Action Deploy: every step is idempotent.' -ForegroundColor Yellow
     }
     if ($Result.Blocked.Count -gt 0) {
-        Write-Host "`nThe sample's toolbox step failed: Foundry answered 404 `"Project not found`" when it set the toolbox's default version." -ForegroundColor Yellow
-        Write-Host '  The project exists and the toolbox version was created, and only the update is rejected. On a redeploy after a teardown this lasted about' -ForegroundColor Yellow
-        Write-Host '  half an hour after the project was created, and retrying inside the same run did not help. Only hosted agents use the toolbox and this' -ForegroundColor Yellow
-        Write-Host '  pattern does not deploy them, so the demo is unaffected. Re-run -Action Deploy later: it sets the default version once Foundry accepts it.' -ForegroundColor Yellow
+        Write-Host "`nThe sample's toolbox step still failed after the last pass: Foundry answered 404 (`"Project not found`" or `"Subdomain does not map to a resource`") for the toolbox." -ForegroundColor Yellow
+        Write-Host '  The project exists, but Foundry has not made its data plane reachable yet. On redeploys after a teardown this cleared about half an hour' -ForegroundColor Yellow
+        Write-Host '  after the project was created. Only hosted agents use the toolbox and this pattern does not deploy them, so the demo is unaffected.' -ForegroundColor Yellow
+        Write-Host '  Re-run -Action Deploy later: it creates the toolbox version and sets it as the default once Foundry accepts it.' -ForegroundColor Yellow
     }
 }
 
@@ -793,12 +928,21 @@ function Invoke-Deploy {
         Write-Step '4/8 Make sure the Fabric capacity is running and has a workspace'
         Set-CapacityState 'resume'
         $script:FabricWorkspaceId = Initialize-FabricWorkspace
+        # Identifiers the sample recorded for another workspace's items must not satisfy this workspace's completeness check.
+        if ((Read-DotEnv (Join-Path $DeepDive '.env'))['FABRIC_WORKSPACE_ID'] -ne $script:FabricWorkspaceId) { Clear-StaleFabricIdentifiers }
         # Microsoft's template writes empty FABRIC_CAPACITY_ID and FABRIC_TENANT_ID values back into the azd
         # environment when it does not create a capacity, so hand the sample a workspace and a tenant through its .env.
         Merge-DotEnv (Join-Path $DeepDive '.env') ([ordered]@{ FABRIC_TENANT_ID = $Cfg.TenantId; FABRIC_WORKSPACE_ID = $script:FabricWorkspaceId })
+        # Learn in seconds, not after the long step, whether Fabric will create the IQ items here.
+        Write-Note 'Checking that Fabric will create IQ items here: a throwaway ontology and data agent are created and deleted.'
+        $script:Results.Clear()
+        $iq = Test-FabricIq $script:FabricWorkspaceId $(if ($RequireFabricIQ) { 'FAIL' } else { 'WARN' })
+        Show-Results
+        Assert-FabricIqAvailable $iq
     } else {
         Write-Step '4/8 Fabric capacity'
         Write-Note $(if ($Cfg.FabricMode -eq 'create') { 'the template creates the capacity during provisioning' } else { 'skipped' })
+        if ($RequireFabricIQ) { Write-Note 'There is no workspace to probe before provisioning, so a missing Fabric IQ item is reported after it, with exit code 2.' }
     }
 
     Write-Step '5/8 Configure the azd environment'
@@ -842,13 +986,18 @@ function Invoke-Test {
         if ($target) {
             $state = (Get-ArmCapacity $target).Body.properties.state
             Write-Note "Fabric capacity '$($target.Name)' is $state"
-            if ($state -ne 'Active') { Write-Host 'The Fabric capacity is not running, so the Fabric IQ checks will be skipped. Run -Action Resume to include them.' -ForegroundColor Yellow }
+            if ($state -ne 'Active') {
+                Write-Host $(if ($RequireFabricIQ) { 'The Fabric capacity is not running, so the Fabric IQ checks cannot run and will fail because -RequireFabricIQ is set. Run -Action Resume first.' }
+                             else { 'The Fabric capacity is not running, so the Fabric IQ checks will be skipped. Run -Action Resume to include them.' }) -ForegroundColor Yellow
+            }
         }
     }
     New-Item -ItemType Directory -Force -Path $Work | Out-Null
     $report = Join-Path $Work 'smoke-test-report.json'
     $env:PYTHONUTF8 = '1'
-    & $python (Join-Path $PSScriptRoot 'smoke_test.py') --env-file (Join-Path $DeepDive '.env') --only $Only --json-out $report
+    $smoke = @('--env-file', (Join-Path $DeepDive '.env'), '--only', $Only, '--json-out', $report)
+    if ($RequireFabricIQ) { $smoke += '--require-fabric-iq' }
+    & $python (Join-Path $PSScriptRoot 'smoke_test.py') @smoke
     if ($LASTEXITCODE -ne 0) { throw "The live smoke test reported failures (exit $LASTEXITCODE). Report: $report" }
     Write-Host "`nSmoke test report: $report" -ForegroundColor Green
 }
@@ -870,8 +1019,10 @@ function Invoke-Teardown {
         if ($ws.Status -eq 200 -and $ws.Body.displayName -eq $expected) {
             $del = Invoke-Api "$FabricBase/workspaces/$($dotenv['FABRIC_WORKSPACE_ID'])" $FabricScope 'DELETE'
             Write-Note "workspace '$expected' delete returned HTTP $($del.Status)"
+            if ($del.Status -in 200, 204) { Clear-StaleFabricIdentifiers }
         } elseif ($ws.Status -eq 404) {
             Write-Note 'workspace already deleted'
+            Clear-StaleFabricIdentifiers
         } else {
             Write-Host "Skipped: workspace $(Hide-Id $dotenv['FABRIC_WORKSPACE_ID']) is not named '$expected' (HTTP $($ws.Status)); delete it in the Fabric portal if it is yours." -ForegroundColor Yellow
         }
@@ -912,6 +1063,7 @@ function Show-Plan {
     Write-Host "    Search SKU       $($Cfg.SearchSku)"
     Write-Host "    Fabric           $($Cfg.FabricMode)$(if ($Cfg.FabricMode -eq 'existing') { " ($($Cfg.FabricCapacity))" })"
     Write-Host "    IQ Series seed   $($Cfg.SeedIqSeries)"
+    Write-Host "    Fabric IQ        $(if ($RequireFabricIQ) { 'required (-RequireFabricIQ)' } else { 'optional' })"
     Write-Host "    Python request   $(Resolve-PythonRequest)"
     Write-Host '  Steps'
     @('Preflight (read-only)', 'Fetch pinned sources into .upstream', 'Prepare the Python environment (uv)',

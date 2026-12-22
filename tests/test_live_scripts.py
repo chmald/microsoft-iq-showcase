@@ -1,4 +1,5 @@
 """Live-deployment guards: pinned sources, wrapper behavior that needs no network, and the smoke test's judging logic."""
+import asyncio
 import importlib.util
 import json
 import re
@@ -25,6 +26,13 @@ def load_smoke():
     sys.modules[spec.name] = module
     spec.loader.exec_module(module)
     return module
+
+
+@pytest.fixture(autouse=True)
+def no_ambient_fabric_endpoints(monkeypatch):
+    """The smoke test falls back to the process environment, so a developer's own endpoints must not reach these tests."""
+    for name in ("FABRIC_ONTOLOGY_MCP_URL", "FABRIC_DATA_AGENT_MCP_URL"):
+        monkeypatch.delenv(name, raising=False)
 
 
 def plan(tmp_path, deployment=None, tenant=TENANT, flags=()):
@@ -128,6 +136,10 @@ Code: NotFound
 Message: Project not found
 Creating the optional Fabric lakehouse and ontology...
 """
+TOOLBOX_SUBDOMAIN = TOOLBOX_NOT_FOUND.replace(
+    "(NotFound) Project not found\nCode: NotFound\nMessage: Project not found",
+    "(ResourceNotFound) Subdomain does not map to a resource.\nCode: ResourceNotFound\nMessage: Subdomain does not map to a resource.",
+)
 GRAPH_FAILURE = """\
 Traceback (most recent call last):
   File "C:\\sample\\infra\\create-fabric-graph.py", line 210, in <module>
@@ -193,10 +205,14 @@ def test_a_failed_step_is_retried_even_when_every_fabric_identifier_exists(tmp_p
 
 
 @needs_pwsh
-def test_a_toolbox_update_that_foundry_rejects_is_reported_but_not_retried(tmp_path):
-    out = verdict(tmp_path, TOOLBOX_NOT_FOUND)
-    assert out["Done"] is True and out["Retry"] == []
+@pytest.mark.parametrize("log", [TOOLBOX_NOT_FOUND, TOOLBOX_SUBDOMAIN], ids=["project-not-found", "subdomain-not-mapped"])
+def test_a_toolbox_step_that_foundry_rejects_gets_another_pass_and_is_reported_as_blocked(tmp_path, log):
+    assert ("Subdomain does not map to a resource" in log) == (log is TOOLBOX_SUBDOMAIN)
+    out = verdict(tmp_path, log)
+    assert out["Done"] is False and out["Retry"] == ["create-toolbox-foundryiq.py"]
     assert out["Blocked"] == ["create-toolbox-foundryiq.py"]
+    again = verdict(tmp_path, log, previous=out["Signature"])
+    assert again["Done"] is True and again["Reason"] == "NoProgress"
 
 
 @needs_pwsh
@@ -220,7 +236,7 @@ def test_a_repeat_with_no_progress_stops(tmp_path):
     assert again["Done"] is True and again["Reason"] == "NoProgress"
 
 
-def provision(tmp_path, *passes):
+def provision(tmp_path, *passes, missing=("FABRIC_ONTOLOGY_ID",)):
     """Run the wrapper's own Invoke-Provision with a stubbed azd that prints one canned output per pass."""
     for number, text in enumerate(passes, start=1):
         (tmp_path / f"pass{number}.log").write_text(text, encoding="utf-8")
@@ -232,7 +248,7 @@ def provision(tmp_path, *passes):
         "Invoke-Expression $defs;"
         f"$DeepDive='{tmp_path}';$Cfg=[pscustomobject]@{{EnvName='x'}};$script:calls=0;$script:dir='{tmp_path}';"
         "function Resolve-PythonRequest { 'cpython-3.13' }; function Write-Note([string]$Text) { };"
-        "function Get-MissingFabricSettings { @('FABRIC_ONTOLOGY_ID') };"
+        f"function Get-MissingFabricSettings {{ @({', '.join(repr(name) for name in missing)}) }};"
         "function azd { $script:calls++; $n=[Math]::Min($script:calls,@(Get-ChildItem $script:dir -Filter 'pass*.log').Count);"
         "Get-Content (Join-Path $script:dir \"pass$n.log\"); $global:LASTEXITCODE=0 };"
         "$r=Invoke-Provision 6>$null | Select-Object -Last 1;"
@@ -264,28 +280,203 @@ def test_provisioning_stops_after_one_pass_when_only_the_ontology_setting_is_mis
 
 
 @needs_pwsh
-def test_provisioning_does_not_spend_a_pass_on_a_toolbox_update_that_foundry_rejects(tmp_path):
-    out = provision(tmp_path, TOOLBOX_NOT_FOUND + ONTOLOGY_BLOCKED)
+@pytest.mark.parametrize("toolbox_log", [TOOLBOX_NOT_FOUND, TOOLBOX_SUBDOMAIN], ids=["project-not-found", "subdomain-not-mapped"])
+def test_provisioning_stops_at_the_tenant_setting_even_when_the_toolbox_failed_too(tmp_path, toolbox_log):
+    out = provision(tmp_path, toolbox_log + ONTOLOGY_BLOCKED)
     assert out["Calls"] == 1 and out["Reason"] == "FeatureNotAvailable"
     assert out["Blocked"] == ["create-toolbox-foundryiq.py"] and out["Failed"] == []
+
+
+@needs_pwsh
+def test_a_toolbox_that_foundry_accepts_on_the_next_pass_ends_the_deployment_cleanly(tmp_path):
+    out = provision(tmp_path, TOOLBOX_SUBDOMAIN, "Postprovision setup complete.\n", missing=())
+    assert out["Calls"] == 2 and out["Reason"] == "" and out["Failed"] == [] and out["Blocked"] == [] and out["Missing"] == []
+
+
+@needs_pwsh
+def test_a_toolbox_that_keeps_failing_costs_one_extra_pass_and_is_reported_once(tmp_path):
+    out = provision(tmp_path, TOOLBOX_NOT_FOUND, TOOLBOX_NOT_FOUND, missing=())
+    assert out["Calls"] == 2 and out["Reason"] == "NoProgress"
+    assert out["Blocked"] == ["create-toolbox-foundryiq.py"] and out["Failed"] == []
+
+
+# --- Fabric IQ safeguards in the wrapper --------------------------------------------------------
+
+def run_wrapper_functions(tmp_path, names, body):
+    """Run PowerShell against functions extracted from live-demo.ps1, which cannot be dot-sourced because it runs an action."""
+    listed = ", ".join(f"'{name}'" for name in names)
+    harness = tmp_path / "harness.ps1"
+    harness.write_text(
+        "Set-StrictMode -Version Latest\n"
+        "$e = $null; $t = $null\n"
+        f"$ast = [System.Management.Automation.Language.Parser]::ParseFile('{LIVE / 'live-demo.ps1'}', [ref]$t, [ref]$e)\n"
+        "$defs = ($ast.FindAll({ param($n) $n -is [System.Management.Automation.Language.FunctionDefinitionAst] "
+        f"-and $n.Name -in {listed} }}, $true) | ForEach-Object {{ $_.Extent.Text }}) -join [Environment]::NewLine\n"
+        "Invoke-Expression $defs\n"
+        "$FabricBase = 'https://fabric.example/v1'; $FabricScope = 'scope'; $ShowIds = $true\n"
+        "$script:calls = [System.Collections.Generic.List[string]]::new()\n"
+        "$script:names = [System.Collections.Generic.List[string]]::new()\n"
+        "function Start-Sleep { }\n"
+        "function Invoke-Api { param([string]$Uri, [string]$Scope, [string]$Method = 'GET', $Body = $null)\n"
+        "    $script:calls.Add(\"$Method $Uri\"); if ($Body) { $script:names.Add([string]$Body.displayName) }; & $script:answer $Uri $Method }\n" + body,
+        encoding="utf-8",
+    )
+    result = subprocess.run([PWSH, "-NoProfile", "-File", str(harness)], capture_output=True, text=True, timeout=120)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout.strip().splitlines()[-1])
+
+
+def fabric_answer(status, body="$null"):
+    return f"[pscustomobject]@{{ Status = {status}; Body = {body} }}"
+
+
+def fabric_failure(status, code):
+    return fabric_answer(status, f"[pscustomobject]@{{ errorCode = '{code}'; message = 'scripted' }}")
+
+
+# What Fabric answers to a create request for an item type, by the state the probe should report.
+CREATE_ANSWERS = {
+    "available": "if ($Method -eq 'POST') { " + fabric_answer(201, "[pscustomobject]@{ id = 'item-1' }") + " } else { " + fabric_answer(200) + " }",
+    "blocked": fabric_failure(403, "FeatureNotAvailable"),
+    "paused": fabric_failure(404, "CapacityNotActive"),
+    "unknown": fabric_failure(500, "InternalError"),
+}
+ACCEPTED_ANSWER = (
+    "switch ($Method) { 'POST' { " + fabric_answer(202) + " } 'GET' { "
+    + fabric_answer(200, "[pscustomobject]@{ value = @([pscustomobject]@{ displayName = 'probe-item'; id = 'item-2' }) }")
+    + " } default { " + fabric_answer(200) + " } }"
+)
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    "answer, state, deleted",
+    [
+        (CREATE_ANSWERS["available"], "available", "item-1"),
+        (ACCEPTED_ANSWER, "available", "item-2"),
+        (CREATE_ANSWERS["blocked"], "blocked", None),
+        (CREATE_ANSWERS["paused"], "paused", None),
+        (CREATE_ANSWERS["unknown"], "unknown", None),
+    ],
+    ids=["created", "accepted-then-listed", "feature-not-available", "capacity-paused", "other-error"],
+)
+def test_the_probe_reports_what_fabric_answers_and_deletes_only_what_it_created(tmp_path, answer, state, deleted):
+    out = run_wrapper_functions(tmp_path, ["Test-FabricItemType", "Get-FabricErrorMessage", "Get-ErrorText"], f"""
+$script:answer = {{ param($Uri, $Method) {answer} }}
+$r = Test-FabricItemType 'ws-1' 'ontologies' 'probe-item'
+[pscustomobject]@{{ State = $r.State; Calls = @($script:calls) }} | ConvertTo-Json -Compress
+""")
+    assert out["State"] == state
+    assert out["Calls"][0] == "POST https://fabric.example/v1/workspaces/ws-1/ontologies"
+    removed = [call for call in out["Calls"] if call.startswith("DELETE")]
+    assert removed == ([f"DELETE https://fabric.example/v1/workspaces/ws-1/ontologies/{deleted}"] if deleted else [])
+
+
+def probe_fabric_iq(tmp_path, ontology, agent, strict, blocked_status):
+    return run_wrapper_functions(
+        tmp_path,
+        ["Test-FabricItemType", "Test-FabricIq", "Assert-FabricIqAvailable", "Get-FabricIqFix", "Get-FabricErrorMessage", "Get-ErrorText", "Add-Result", "Hide-Id"],
+        f"""
+$RequireFabricIQ = ${str(strict).lower()}
+$script:Results = [System.Collections.Generic.List[object]]::new()
+$script:answer = {{ param($Uri, $Method) if ($Uri -like '*/ontologies*') {{ {CREATE_ANSWERS[ontology]} }} else {{ {CREATE_ANSWERS[agent]} }} }}
+$iq = Test-FabricIq 'ws-1' '{blocked_status}'
+$stopped = ''
+try {{ Assert-FabricIqAvailable $iq }} catch {{ $stopped = $_.Exception.Message }}
+[pscustomobject]@{{ Rows = @($script:Results | ForEach-Object {{ "$($_.Check)=$($_.Status)" }}); Stopped = $stopped; Names = @($script:names) }} | ConvertTo-Json -Compress
+""",
+    )
+
+
+@needs_pwsh
+def test_the_probe_item_names_use_only_letters_and_digits_because_the_ontology_rejects_a_hyphen(tmp_path):
+    out = probe_fabric_iq(tmp_path, "available", "available", strict=False, blocked_status="WARN")
+    assert len(out["Names"]) == 2
+    assert all(re.fullmatch(r"[A-Za-z][A-Za-z0-9]*", name) for name in out["Names"]), out["Names"]
+
+
+@needs_pwsh
+def test_an_unexpected_answer_is_reported_with_the_sentence_fabric_gave_and_not_the_whole_body(tmp_path):
+    invalid = fabric_answer(400, "[pscustomobject]@{ errorCode = 'InvalidInput'; message = 'The request has an invalid input'; requestId = 'abc'; "
+                                 "moreDetails = @([pscustomobject]@{ errorCode = 'InvalidParameter'; message = 'DisplayName is Invalid for ArtifactType.' }) }")
+    out = run_wrapper_functions(tmp_path, ["Test-FabricItemType", "Get-FabricErrorMessage", "Get-ErrorText"], f"""
+$script:answer = {{ param($Uri, $Method) {invalid} }}
+$r = Test-FabricItemType 'ws-1' 'ontologies' 'probe-item'
+[pscustomobject]@{{ State = $r.State; Detail = $r.Detail }} | ConvertTo-Json -Compress
+""")
+    assert out == {"State": "unknown", "Detail": "HTTP 400 InvalidInput DisplayName is Invalid for ArtifactType."}
+
+
+@needs_pwsh
+def test_a_blocked_ontology_stops_a_strict_deploy_before_provisioning_and_names_the_setting(tmp_path):
+    out = probe_fabric_iq(tmp_path, "blocked", "available", strict=True, blocked_status="FAIL")
+    assert out["Rows"] == ["ontology=FAIL", "data agent=PASS"]
+    assert "-RequireFabricIQ" in out["Stopped"] and "an ontology" in out["Stopped"] and "nothing was provisioned" in out["Stopped"]
+    assert "Users can create ontology (preview) items" in out["Stopped"]
+
+
+@needs_pwsh
+def test_a_blocked_data_agent_stops_a_strict_deploy_too(tmp_path):
+    out = probe_fabric_iq(tmp_path, "available", "blocked", strict=True, blocked_status="FAIL")
+    assert out["Rows"] == ["ontology=PASS", "data agent=FAIL"]
+    assert "a data agent" in out["Stopped"] and "an ontology" not in out["Stopped"]
+
+
+@needs_pwsh
+def test_without_the_strict_option_a_blocked_ontology_is_only_a_warning(tmp_path):
+    out = probe_fabric_iq(tmp_path, "blocked", "blocked", strict=False, blocked_status="WARN")
+    assert out["Rows"] == ["ontology=WARN", "data agent=WARN"] and out["Stopped"] == ""
+
+
+@needs_pwsh
+@pytest.mark.parametrize(
+    "ontology, agent, rows",
+    [("available", "available", ["ontology=PASS", "data agent=PASS"]),
+     ("paused", "paused", ["ontology=INFO", "data agent=INFO"]),
+     ("unknown", "unknown", ["ontology=WARN", "data agent=WARN"])],
+)
+def test_a_strict_deploy_goes_on_unless_fabric_said_no(tmp_path, ontology, agent, rows):
+    out = probe_fabric_iq(tmp_path, ontology, agent, strict=True, blocked_status="FAIL")
+    assert out["Rows"] == rows and out["Stopped"] == ""
+
+
+@needs_pwsh
+def test_identifiers_of_items_in_a_deleted_workspace_are_dropped_but_the_workspace_values_stay(tmp_path):
+    env = tmp_path / ".env"
+    keep = ["AZURE_ENV_NAME=iq-showcase", "FABRIC_TENANT_ID=tenant-1", "FABRIC_WORKSPACE_ID=workspace-1", "FABRIC_CAPACITY_ID=capacity-1",
+            "FABRIC_WORKSPACE_NAME=ContosoDIYWorkspace", "# kept comment", "AZURE_AI_SEARCH_SERVICE_ENDPOINT='https://search.example'"]
+    stale = ["FABRIC_LAKEHOUSE_ID=lakehouse-1", "FABRIC_ONTOLOGY_ID=ontology-1", "FABRIC_ONTOLOGY_MCP_URL='https://fabric.example/ontology'",
+             "FABRIC_DATA_AGENT_ID=agent-1", "FABRIC_DATA_AGENT_MCP_URL=https://fabric.example/agent", "FABRIC_REPORT_URL=https://app.example/report"]
+    env.write_text("\n".join([*keep[:4], *stale[:3], keep[4], *stale[3:], *keep[5:]]) + "\n", encoding="utf-8")
+    out = run_wrapper_functions(tmp_path, ["Clear-StaleFabricIdentifiers", "Get-FabricItemKeys", "Remove-DotEnvKeys", "Read-DotEnv", "Write-Note", "Hide-Id"], f"""
+$DeepDive = '{tmp_path}'
+Clear-StaleFabricIdentifiers
+Clear-StaleFabricIdentifiers
+[pscustomobject]@{{ Lines = @(Get-Content '{env}') }} | ConvertTo-Json -Compress
+""")
+    assert out["Lines"] == keep
 
 
 # --- smoke test judging logic -----------------------------------------------------------------
 
 def expectations():
     data = json.loads((LIVE / "expectations.json").read_text(encoding="utf-8"))
-    return {check["id"]: check for check in data["foundryIq"] + data["fabricIq"] + data["fabricData"]}
+    return {check["id"]: check for check in data["foundryIq"] + data["fabricIq"] + data["fabricData"] + data["fabricAgent"]}
 
 
 def test_expectations_are_well_formed():
     data = json.loads((LIVE / "expectations.json").read_text(encoding="utf-8"))
-    checks = data["foundryIq"] + data["fabricIq"] + data["fabricData"]
+    checks = data["foundryIq"] + data["fabricIq"] + data["fabricData"] + data["fabricAgent"]
     assert len({c["id"] for c in checks}) == len(checks), "check ids must be unique"
     for check in checks:
         assert {"id", "name", "type"} <= set(check)
         assert any(key in check for key in ("expectAll", "expectAny", "expectRegex", "expectRows")), check["id"]
         if check["type"] == "tool":
             assert check["tool"]
+        if check["type"] == "agent":
+            assert check["question"]
+        if "knownGap" in check:
+            assert check["type"] == "agent", f"{check['id']}: only agent checks honor knownGap, so it would be ignored here"
         if check["type"] == "retrieve":
             assert check["queries"] and check["knowledgeBase"]
         if check["type"] == "rows":
@@ -552,3 +743,167 @@ def test_the_ontology_checks_are_skipped_too_when_the_capacity_is_paused(monkeyp
     rows = {row["id"]: row for row in json.loads(report.read_text(encoding="utf-8"))}
     assert {rows[name]["status"] for name in ("FABRIC-1", "FABRIC-2", "FABRIC-3", "FABRIC-4")} == {"SKIP"}
     assert rows["FABRIC-2"]["detail"] == smoke.CAPACITY_NOT_RUNNING and "FABRIC-0" not in rows
+
+
+# --- the data agent and the strict option -------------------------------------------------------
+
+def test_the_data_agent_stock_check_expects_the_same_numbers_as_the_lakehouse_check():
+    lakehouse, agent = expectations()["FABRIC-LH-2"]["expectRows"], expectations()["FABRIC-AGENT-3"]["expectAll"]
+    for city in ("Seattle", "Tacoma", "Everett", "Spokane"):
+        assert city in agent and lakehouse[city] in agent, f"the agent check and the lakehouse check disagree about {city}"
+
+
+def mcp_tool(name, properties=None):
+    return SimpleNamespace(name=name, inputSchema={"properties": properties or {}})
+
+
+class ScriptedSession:
+    """Enough of an MCP session for the data agent check: a tool list and one scripted answer per call (the last one repeats)."""
+
+    def __init__(self, tools, *answers):
+        self.tools, self.answers, self.asked = tools, list(answers), []
+
+    async def list_tools(self):
+        return SimpleNamespace(tools=self.tools)
+
+    async def call_tool(self, name, arguments, read_timeout_seconds=None):
+        self.asked.append((name, arguments))
+        text, failed = self.answers.pop(0) if len(self.answers) > 1 else self.answers[0]
+        return SimpleNamespace(isError=failed, content=[SimpleNamespace(type="text", text=text)])
+
+
+def script_agent(monkeypatch, smoke, session, url="https://fabric.example/agent"):
+    """Point run_fabric_agent at a scripted MCP session, and make its retries instant."""
+    from contextlib import asynccontextmanager
+
+    @asynccontextmanager
+    async def opened(address, scope, *, redirects):
+        yield session
+
+    real_retries = smoke.with_retries
+    monkeypatch.setattr(smoke, "open_session", opened)
+    monkeypatch.setattr(smoke, "with_retries", lambda operation, attempts=2, delay=0: real_retries(operation, attempts, 0))
+    monkeypatch.setattr(smoke, "setting", lambda name, default="": url if name == "FABRIC_DATA_AGENT_MCP_URL" else default)
+
+
+def test_the_data_agent_tool_is_found_by_its_name_and_asked_through_the_argument_it_advertises():
+    smoke = load_smoke()
+    agent = mcp_tool("DataAgent_ContosoDIYDataAgent", {"userQuestion": {}})
+    assert smoke.agent_tool([mcp_tool("other"), agent]) is agent
+    assert smoke.agent_tool([mcp_tool("only_tool")]).name == "only_tool" and smoke.agent_tool([]) is None
+    assert smoke.data_agent_arguments(agent, "how many?") == {"userQuestion": "how many?"}
+    assert smoke.data_agent_arguments(mcp_tool("t", {"question": {}}), "how many?") == {"question": "how many?"}
+    assert smoke.data_agent_arguments(mcp_tool("t"), "how many?") == {"userQuestion": "how many?"}
+
+
+def test_the_data_agent_check_asks_the_question_and_judges_the_answer(monkeypatch):
+    smoke, check = load_smoke(), expectations()["FABRIC-AGENT-1"]
+    tools = [mcp_tool("DataAgent_X", {"userQuestion": {}})]
+    session = ScriptedSession(tools, ("Total website revenue is $126,956.69 and the overall conversion rate is 12.25%.", False))
+    script_agent(monkeypatch, smoke, session)
+    (outcome,) = asyncio.run(smoke.run_fabric_agent([check], timeout=5))
+    assert outcome.status == "PASS" and outcome.area == "Fabric IQ data agent"
+    assert session.asked == [("DataAgent_X", {"userQuestion": check["question"]})]
+
+    session = ScriptedSession(tools, ("Total website revenue is $126,956.69.", False))
+    script_agent(monkeypatch, smoke, session)
+    (outcome,) = asyncio.run(smoke.run_fabric_agent([check], timeout=5))
+    assert outcome.status == "FAIL" and outcome.detail == "missing: 12.25"
+
+
+def test_a_data_agent_that_answers_with_an_error_fails_with_that_error_after_three_attempts(monkeypatch):
+    smoke, check = load_smoke(), expectations()["FABRIC-AGENT-1"]
+    session = ScriptedSession([mcp_tool("DataAgent_X", {"userQuestion": {}})], ("Copilot is not enabled for this tenant", True))
+    script_agent(monkeypatch, smoke, session)
+    (outcome,) = asyncio.run(smoke.run_fabric_agent([check], timeout=5))
+    assert outcome.status == "FAIL" and "Copilot is not enabled for this tenant" in outcome.detail
+    assert len(session.asked) == 3
+
+
+def test_the_data_agent_check_is_skipped_without_an_endpoint_or_on_a_paused_capacity(monkeypatch):
+    smoke, checks = load_smoke(), [expectations()["FABRIC-AGENT-1"], expectations()["FABRIC-AGENT-2"]]
+    session = ScriptedSession([mcp_tool("DataAgent_X")], ("never asked", False))
+    script_agent(monkeypatch, smoke, session, url="")
+    outcomes = asyncio.run(smoke.run_fabric_agent(checks, timeout=5))
+    assert [o.status for o in outcomes] == ["SKIP", "SKIP"] and "FABRIC_DATA_AGENT_MCP_URL is not set" in outcomes[0].detail
+
+    script_agent(monkeypatch, smoke, session)
+    outcomes = asyncio.run(smoke.run_fabric_agent(checks, timeout=5, skip_reason=smoke.CAPACITY_NOT_RUNNING))
+    assert [o.status for o in outcomes] == ["SKIP", "SKIP"] and {o.detail for o in outcomes} == {smoke.CAPACITY_NOT_RUNNING}
+    assert session.asked == [], "a skipped check must not call the endpoint"
+
+
+def test_a_known_gap_turns_a_wrong_agent_answer_into_a_warning_and_a_right_answer_still_passes(monkeypatch):
+    smoke = load_smoke()
+    base = {key: value for key, value in expectations()["FABRIC-AGENT-3"].items() if key != "knownGap"}
+    gap = {**base, "knownGap": "the ontology source is unavailable"}
+    tools = [mcp_tool("DataAgent_X", {"userQuestion": {}})]
+    unavailable = ("The ontology datasource is currently unavailable.", False)
+
+    script_agent(monkeypatch, smoke, ScriptedSession(tools, unavailable))
+    (warned,) = asyncio.run(smoke.run_fabric_agent([gap], timeout=5))
+    assert warned.status == "WARN" and warned.detail.startswith("known gap: the ontology source is unavailable (missing: Seattle")
+    assert "currently unavailable" in warned.excerpt, "the evidence must still show what the agent said"
+
+    script_agent(monkeypatch, smoke, ScriptedSession(tools, unavailable))
+    (failed,) = asyncio.run(smoke.run_fabric_agent([base], timeout=5))
+    assert failed.status == "FAIL", "without a known gap the same answer fails"
+
+    right = ("Seattle: 30, Tacoma: 106, Everett: 72, Spokane: 48 units are available.", False)
+    script_agent(monkeypatch, smoke, ScriptedSession(tools, right))
+    (passed,) = asyncio.run(smoke.run_fabric_agent([gap], timeout=5))
+    assert passed.status == "PASS", "a gap that closes needs no edit"
+
+    script_agent(monkeypatch, smoke, ScriptedSession(tools, ("agent error", True)))
+    (errored,) = asyncio.run(smoke.run_fabric_agent([gap], timeout=5))
+    assert errored.status == "FAIL", "a known gap excuses a wrong answer, not an error"
+
+
+def test_strict_mode_fails_a_skipped_fabric_iq_check_and_leaves_every_other_row_alone():
+    smoke = load_smoke()
+    rows = [
+        smoke.Outcome("FABRIC-LH-1", "Fabric IQ data", "Tables", "SKIP", smoke.CAPACITY_NOT_RUNNING),
+        smoke.Outcome("FABRIC-1", "Fabric IQ", "Ontology", "SKIP", "no endpoint"),
+        smoke.Outcome("FABRIC-AGENT-1", "Fabric IQ data agent", "Data agent", "SKIP", "no endpoint"),
+        smoke.Outcome("FABRIC-2", "Fabric IQ", "Ontology answer", "PASS", "found it"),
+        smoke.Outcome("FOUNDRY-1", "Foundry IQ", "Tools", "SKIP", "not deployed"),
+        smoke.Outcome("WORK-1", "Work IQ", "Not exercised", "SKIP", "needs a license"),
+    ]
+    smoke.require_fabric_iq(rows)
+    assert [o.status for o in rows] == ["FAIL", "FAIL", "FAIL", "PASS", "SKIP", "SKIP"]
+    assert rows[0].detail == f"required (--require-fabric-iq) but not verified: {smoke.CAPACITY_NOT_RUNNING}"
+    assert rows[3].detail == "found it" and rows[5].detail == "needs a license"
+
+
+def test_the_strict_option_turns_a_missing_data_agent_into_a_failing_exit_code(monkeypatch, tmp_path):
+    smoke, report = load_smoke(), tmp_path / "report.json"
+    healthy = [smoke.Outcome("FABRIC-LH-1", "Fabric IQ data", "Tables", "PASS", "found")]
+
+    async def no_ontology_checks(checks, timeout, skip_reason=""):
+        return []
+
+    monkeypatch.setattr(smoke, "load_settings", lambda env_file: None)
+    monkeypatch.setattr(smoke, "setting", lambda name, default="": default)
+    monkeypatch.setattr(smoke, "run_fabric_data", lambda checks, table_wait: healthy)
+    monkeypatch.setattr(smoke, "run_fabric", no_ontology_checks)
+    base = ["--env-file", str(tmp_path / ".env"), "--only", "fabric", "--json-out", str(report)]
+    assert smoke.main(base) == 0
+    assert smoke.main([*base, "--require-fabric-iq"]) == 1
+    rows = {row["id"]: row for row in json.loads(report.read_text(encoding="utf-8"))}
+    assert rows["FABRIC-AGENT-1"]["status"] == "FAIL" and rows["FABRIC-AGENT-1"]["detail"].startswith("required (--require-fabric-iq)")
+    assert rows["FABRIC-LH-1"]["status"] == "PASS"
+
+
+def test_a_paused_capacity_skips_the_data_agent_checks_and_strict_mode_fails_them(monkeypatch, tmp_path):
+    smoke, report = load_smoke(), tmp_path / "report.json"
+    paused = [smoke.Outcome("FABRIC-LH-1", "Fabric IQ data", "Tables", "SKIP", smoke.CAPACITY_NOT_RUNNING)]
+    session = ScriptedSession([mcp_tool("DataAgent_X")], ("never asked", False))
+    script_agent(monkeypatch, smoke, session)
+    monkeypatch.setattr(smoke, "load_settings", lambda env_file: None)
+    monkeypatch.setattr(smoke, "run_fabric_data", lambda checks, table_wait: paused)
+    base = ["--env-file", str(tmp_path / ".env"), "--only", "fabric", "--json-out", str(report)]
+    assert smoke.main(base) == 0
+    rows = {row["id"]: row for row in json.loads(report.read_text(encoding="utf-8"))}
+    assert rows["FABRIC-AGENT-1"]["status"] == "SKIP" and rows["FABRIC-AGENT-1"]["detail"] == smoke.CAPACITY_NOT_RUNNING
+    assert smoke.main([*base, "--require-fabric-iq"]) == 1
+    assert session.asked == [], "a paused capacity must not reach the data agent"

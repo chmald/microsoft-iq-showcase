@@ -74,7 +74,7 @@ If you go live ([13](./13-live-deployment.md)), each lane has a counterpart in M
 | <img src="./assets/icons/web-globe.svg" width="20" alt=""/> **Web IQ** | Any current question | "Is there current news about hammer recalls or hand-tool supply delays?" Results vary. |
 
 > [!NOTE]
-> The figures in the click-through come from the sample's own data. On 2026-12-18 the lakehouse tables of a live deployment returned the same numbers: Seattle 30 available, Tacoma 106, and suppliers with 12 and 3 day lead times. The repositories change, so compare them with your own deployment before you quote them live.
+> The figures in the click-through come from the sample's own data. On 2026-12-18 the lakehouse tables of a live deployment returned the same numbers: Seattle 30 available, Tacoma 106, and suppliers with 12 and 3 day lead times. On 2026-12-21 the ontology returned them as well, in natural language. The repositories change, so compare them with your own deployment before you quote them live.
 
 ## Questions you will get
 
@@ -112,4 +112,4 @@ If you go live ([13](./13-live-deployment.md)), each lane has a counterpart in M
 
 Next: [12 - Configuration reference](./12-configuration-reference.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

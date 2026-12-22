@@ -93,7 +93,7 @@ One script, `scripts/live/live-demo.ps1`, deploys the story's data into your own
 | **3** | <img src="./assets/icons/code.svg" width="28" alt=""/> | Read what will happen. This makes no network calls. | ☐ The plan shows your tenant and subscription, masked |
 | **4** | <img src="./assets/icons/policy.svg" width="28" alt=""/> | Run the read-only preflight. | ☐ No `FAIL` rows |
 | **5** | <img src="./assets/icons/storage.svg" width="28" alt=""/> | Deploy. The Fabric capacity and the Azure resources start billing. | ☐ "Deployed in N minutes" |
-| **6** | <img src="./assets/icons/gear.svg" width="28" alt=""/> | Run the smoke test. | ☐ Every Foundry IQ and Fabric data check passes; each skipped row names its reason |
+| **6** | <img src="./assets/icons/gear.svg" width="28" alt=""/> | Run the smoke test. | ☐ Every Foundry IQ, Fabric data and ontology check passes; each skipped row names its reason |
 | **7** | <img src="./assets/icons/cost-management.svg" width="28" alt=""/> | Pause the Fabric capacity when you stop, or tear everything down. | ☐ The capacity is `Paused` |
 
 ```powershell
@@ -148,4 +148,4 @@ Any live step must target the tenant and subscription you intend. Your accounts 
 
 Next: [04 - Testing](./04-testing.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*

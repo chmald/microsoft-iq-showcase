@@ -118,7 +118,7 @@ A rule in an ontology is a natural-language definition, for example "a product n
 > Previews "aren't meant for production use" and have no SLAs ([preview terms](https://learn.microsoft.com/en-us/fabric/fundamentals/preview)). The old ontology experience retires on 2027-01-31 per the ontology overview, so verify which experience your tenant uses.
 
 > [!IMPORTANT]
-> The ontology needs a tenant setting that only a Fabric administrator can change. In a test deployment on 2026-12-18, creating an ontology failed with `403 FeatureNotAvailable` ("The feature is not available", marked not retriable) because that setting was off. In the same workspace the lakehouse, its eleven tables, a graph model, a semantic model and a report were created without any setting change. If your ontology step fails the same way, see [13 - Live deployment](./13-live-deployment.md#what-the-script-does).
+> The ontology needs a tenant setting that only a Fabric administrator can change. In a test deployment on 2026-12-18, creating an ontology failed with `403 FeatureNotAvailable` ("The feature is not available", marked not retriable) because that setting was off. In the same workspace the lakehouse, its eleven tables, a graph model, a semantic model and a report were created without any setting change. After the setting was switched on, a deployment on 2026-12-21 created the ontology and a data agent, and the ontology answered the stock and supplier questions with the same numbers as the lakehouse. The data agent answered from its graph and semantic model but reported its ontology source as unavailable ([04](./04-testing.md#the-data-agent-and-its-ontology-source)). To learn whether your tenant allows the ontology before you deploy, see [13 - Live deployment](./13-live-deployment.md#making-sure-the-fabric-iq-items-are-in-place).
 
 > [!CAUTION]
 > Freshness wording varies: the binding guide says to refresh the ontology item for new rows, while the overview says consumers can query the live bound source. Validate freshness for the consumer you will show.
@@ -130,4 +130,4 @@ A rule in an ontology is a natural-language definition, for example "a product n
 
 Next: [08 - Foundry IQ](./08-foundry-iq.md) →
 
-*Last updated: 2026-12-18*
+*Last updated: 2026-12-21*
